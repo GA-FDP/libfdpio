@@ -25,6 +25,7 @@ limitations under the License.
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
@@ -235,10 +236,6 @@ const char *fdpio_error_string(void) {
     return g_errbuf;
 }
 
-// Stub implementations for the file-ops surface — filled in by later tasks.
-// Returning ENOSYS means tests that only exercise init/cleanup/is_url pass
-// while remaining tasks are landed.
-
 int fdpio_open(const char *path, int oflag, ...) {
     if (ensure_initialized() != 0) {
         errno = EIO;
@@ -315,7 +312,9 @@ ssize_t fdpio_read(int fildes, void *buf, size_t nbyte) {
         if (it == g_table.end()) { errno = EBADF; set_error("fdpio_read: bad fd"); return -1; }
         FdEntry &e = it->second;
         // Serve from the read-ahead buffer when it covers the request.
-        if (!e.ra.empty() && e.pos >= e.ra_off && e.pos + nbyte <= e.ra_off + e.ra.size()) {
+        // (Compared by subtraction: pos + nbyte can wrap.)
+        if (!e.ra.empty() && e.pos >= e.ra_off && e.pos - e.ra_off <= e.ra.size() &&
+            nbyte <= e.ra.size() - (e.pos - e.ra_off)) {
             std::memcpy(buf, e.ra.data() + (e.pos - e.ra_off), nbyte);
             e.pos += nbyte;
             return static_cast<ssize_t>(nbyte);
@@ -325,10 +324,15 @@ ssize_t fdpio_read(int fildes, void *buf, size_t nbyte) {
     if (nbyte == 0) return 0;
     if (size_known) {
         if (off >= size) return 0;
-        if (off + nbyte > size) nbyte = static_cast<size_t>(size - off);
+        if (nbyte > size - off) nbyte = static_cast<size_t>(size - off);
     }
     size_t want = std::max(nbyte, min_read());
-    if (size_known && off + want > size) want = static_cast<size_t>(size - off);
+    if (size_known && want > size - off) want = static_cast<size_t>(size - off);
+    // The Range end, off + want - 1, must fit a long long (lseek keeps off <= LLONG_MAX).
+    const uint64_t kMaxOff = static_cast<uint64_t>(LLONG_MAX);
+    if (off > kMaxOff) return 0;
+    if (want - 1 > kMaxOff - off) want = static_cast<size_t>(kMaxOff - off + 1);
+    if (nbyte > want) nbyte = want;
     std::string tmp;
     char *dst = static_cast<char *>(buf);
     if (want > nbyte) { tmp.resize(want); dst = &tmp[0]; }
@@ -403,7 +407,10 @@ off_t fdpio_lseek(int fildes, off_t offset, int whence) {
         }
         base = static_cast<long long>(size);
     } else { errno = EINVAL; set_error("fdpio_lseek: bad whence"); return -1; }
-    long long np = base + static_cast<long long>(offset);
+    long long np;
+    if (__builtin_add_overflow(base, static_cast<long long>(offset), &np)) {
+        errno = EINVAL; set_error("fdpio_lseek: offset overflows"); return -1;
+    }
     if (np < 0) { errno = EINVAL; set_error("fdpio_lseek: negative offset"); return -1; }
     std::lock_guard<std::mutex> lk(g_table_mu);
     auto it = g_table.find(fildes);
@@ -496,7 +503,11 @@ int fdpio_listdir(const char *path,
 
     std::string https; int e = 0; std::string err;
     if (!fdpio::resolve(path, https, e, err)) { errno = e; set_error(err.c_str()); return -1; }
-    if (https.back() != '/') https += '/';
+    {   // add the trailing '/' to the path, not after a ?query
+        size_t q = https.find('?');
+        size_t end = q == std::string::npos ? https.size() : q;
+        if (end == 0 || https[end - 1] != '/') https.insert(end, "/");
+    }
     fdpio::HttpRequest r;
     r.method = "PROPFIND"; r.url = https;
     r.headers = {"Depth: 1", "Content-Type: application/xml"};

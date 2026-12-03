@@ -75,7 +75,7 @@ std::string percent_decode(const std::string &s) {
 }
 
 std::string href_path(const std::string &href) {
-    std::string p = href;
+    std::string p = href.substr(0, href.find_first_of("?#"));
     size_t s = p.find("://");
     if (s != std::string::npos) {
         size_t slash = p.find('/', s + 3);

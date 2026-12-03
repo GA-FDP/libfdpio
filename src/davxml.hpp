@@ -19,7 +19,7 @@ std::string percent_decode(const std::string &s);
 // Last path segment of an href, percent-decoded, trailing '/' ignored.
 std::string last_segment(const std::string &href);
 // Path part of an href (absolute URL or absolute path), percent-decoded,
-// without a trailing '/'.
+// without a ?query, #fragment or trailing '/'.
 std::string href_path(const std::string &href);
 
 }  // namespace fdpio
