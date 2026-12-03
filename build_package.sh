@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # Set GIT_DESCRIBE_* variables that rattler-build recipe expects
-export GIT_DESCRIBE_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "0.0.0")
+# A promoted release-X tag reuses the staging-X tag object, so git warns "externally
+# known as" and --abbrev=0 then prints the long form; strip any -N-g<hash> suffix.
+export GIT_DESCRIBE_TAG=$( (git describe --tags --abbrev=0 2>/dev/null || echo "0.0.0") | sed -E 's/-[0-9]+-g[0-9a-f]+$//')
 export GIT_DESCRIBE_NUMBER=$(git describe --tags --long 2>/dev/null | sed 's/.*-\([0-9]*\)-.*/\1/' || echo "0")
 export GIT_DESCRIBE_HASH=$(git describe --tags --long 2>/dev/null | sed 's/.*-g\(.*\)/\1/' || echo "unknown")
 
