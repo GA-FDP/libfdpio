@@ -172,3 +172,17 @@ TEST_CASE("fdpio: FDPIO_MIN_READ serves small reads from one request") {
     fdpio_close(fd);
     unsetenv("FDPIO_MIN_READ");
 }
+
+#include <sys/stat.h>
+
+TEST_CASE("fdpio_stat: file and directory") {
+    struct stat st;
+    REQUIRE(fdpio_stat(purl("/ns/big.bin").c_str(), &st) == 0);
+    CHECK(st.st_size == 3 * 1024 * 1024);
+    CHECK(S_ISREG(st.st_mode));
+    CHECK(st.st_mtime > 0);
+    REQUIRE(fdpio_stat(purl("/ns/dir/").c_str(), &st) == 0);
+    CHECK(S_ISDIR(st.st_mode));
+    CHECK(fdpio_stat(purl("/ns/missing").c_str(), &st) == -1);
+    CHECK(errno == ENOENT);
+}
