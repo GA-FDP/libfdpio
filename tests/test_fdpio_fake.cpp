@@ -295,6 +295,30 @@ TEST_CASE("fdpio: FDPIO_MIN_READ serves small reads from one request") {
     unsetenv("FDPIO_MIN_READ");
 }
 
+#include <climits>
+#include <cstdint>
+
+TEST_CASE("fdpio: huge nbyte or offsets do not wrap") {
+    setenv("FDPIO_MIN_READ", "65536", 1);
+    int fd = fdpio_open(purl("/ns/big.bin").c_str(), O_RDONLY);
+    REQUIRE(fd >= 0);
+    std::vector<unsigned char> buf(3 * 1024 * 1024);
+    REQUIRE(fdpio_read(fd, buf.data(), 16) == 16);       // fills the read-ahead buffer
+    // pos + SIZE_MAX wraps below the buffer's end; this must not be served
+    // from it. It reads to EOF instead (reads clamp at the file size).
+    CHECK(fdpio_read(fd, buf.data(), SIZE_MAX) == 3 * 1024 * 1024 - 16);
+    CHECK(buf[0] == (16 * 7 + 3) % 251);
+    unsetenv("FDPIO_MIN_READ");
+
+    CHECK(fdpio_lseek(fd, LLONG_MAX, SEEK_SET) == LLONG_MAX);
+    CHECK(fdpio_read(fd, buf.data(), 16) == 0);
+    CHECK(fdpio_lseek(fd, 1, SEEK_CUR) == -1);
+    CHECK(errno == EINVAL);
+    CHECK(fdpio_lseek(fd, LLONG_MAX, SEEK_END) == -1);
+    CHECK(errno == EINVAL);
+    fdpio_close(fd);
+}
+
 #include <sys/stat.h>
 
 TEST_CASE("fdpio_stat: file and directory") {
@@ -335,4 +359,13 @@ TEST_CASE("fdpio_listdir: early stop and errors") {
     std::set<std::pair<std::string, int>> got;
     CHECK(fdpio_listdir(purl("/ns/missing/").c_str(), collect, &got) == -1);
     CHECK(errno == ENOENT);
+}
+
+TEST_CASE("fdpio_listdir: a query on the URL does not hide the self entry") {
+    std::set<std::pair<std::string, int>> got;
+    std::string url = "http://" + fed() + "/ns/dir?x=1";
+    REQUIRE(fdpio_listdir(url.c_str(), collect, &got) == 0);
+    std::set<std::pair<std::string, int>> want = {
+        {"a.bin", 0}, {"b.bin", 0}, {"odd:name.bin", 0}, {"sub", 1}};
+    CHECK(got == want);
 }

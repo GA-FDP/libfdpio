@@ -87,6 +87,9 @@ TEST_CASE("href helpers") {
     CHECK(last_segment("https://o:8443/ns/dir/odd%3Aname.bin") == "odd:name.bin");
     CHECK(href_path("https://o:8443/ns/dir/") == "/ns/dir");
     CHECK(href_path("/ns/dir/a.bin") == "/ns/dir/a.bin");
+    CHECK(href_path("https://o:8443/ns/dir/?authz=x") == "/ns/dir");
+    CHECK(href_path("https://o:8443/ns/dir?x=1#f") == "/ns/dir");
+    CHECK(last_segment("https://o:8443/ns/dir/a.bin?x=1") == "a.bin");
     CHECK(percent_decode("json_indexes_2026-06-23_15%3A20%3A51") ==
           "json_indexes_2026-06-23_15:20:51");
 }
