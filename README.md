@@ -1,12 +1,12 @@
-# libfdpio2
+# libfdpio
 
 Fusion Data Platform I/O library: POSIX-style I/O over local paths and Pelican/HTTPS URLs (v3, libcurl).
 
 ## Overview
 
-libfdpio2 provides a C/C++ interface for reading files either from local paths (plain POSIX calls) or from URLs. URLs are read over HTTP with libcurl: `pelican://` URLs are resolved through the Pelican director (federation discovery, then an origin lookup), `http(s)://` URLs are fetched directly, and `root(s)://` / `xroot(s)://` URLs are rewritten to `https://host:port/path`. Reads are HTTP range GETs, `fdpio_stat` is a WebDAV PROPFIND (depth 0) and `fdpio_listdir` is PROPFIND depth 1. No XRootD code is involved. The protocol details are recorded in `docs/protocol-notes.md`.
+libfdpio provides a C/C++ interface for reading files either from local paths (plain POSIX calls) or from URLs. URLs are read over HTTP with libcurl: `pelican://` URLs are resolved through the Pelican director (federation discovery, then an origin lookup), `http(s)://` URLs are fetched directly, and `root(s)://` / `xroot(s)://` URLs are rewritten to `https://host:port/path`. Reads are HTTP range GETs, `fdpio_stat` is a WebDAV PROPFIND (depth 0) and `fdpio_listdir` is PROPFIND depth 1. No XRootD code is involved. The protocol details are recorded in `docs/protocol-notes.md`.
 
-The library is distributed as the `libfdpio2` conda package (sonamed `libfdpio2.so.0`); the C ABI is unchanged from 2.x. It coexists with the older `libfdpio` (v1) package. Public functions retain the `fdpio_` prefix; the public header installs to `$PREFIX/include/fdpio2/fdpio.h`, so consumers add `-I$PREFIX/include/fdpio2` and keep `#include <fdpio.h>`.
+The library is distributed as the `libfdpio` conda package, version 3 (`libfdpio.so.3`). Versions 1.x of the same package were the original XRootD library (`libfdpio.so.1`); 2.x shipped under the name `libfdpio2` (`libfdpio2.so.0`) and can be installed alongside. The C API is unchanged from 2.x: public functions keep the `fdpio_` prefix. The header installs to `$PREFIX/include/fdpio/fdpio.h`; `pkg-config --cflags --libs fdpio` gives `-I$PREFIX/include/fdpio -lfdpio`, and consumers keep `#include <fdpio.h>`.
 
 ## API
 
@@ -106,6 +106,8 @@ int main() {
 v3 starts no background threads. Each thread owns one libcurl handle tagged with a fork generation; a `pthread_atfork` child handler bumps the generation, and handles from before the fork are abandoned in the child (never cleaned up, so nothing is sent on the parent's sockets). Open URL file descriptors hold no curl state, so a process may use URLs, `fork()`, and keep using both the inherited descriptors and new URLs in the child. This removes the v2 restriction inherited from XrdCl.
 
 ## Upgrading from 2.x
+
+The package is `libfdpio` again (it was `libfdpio2` for 2.x): depend on `libfdpio >=3`, link `-lfdpio` (pkg-config `fdpio`), and include from `include/fdpio/`. The functions and their signatures are the same, so code needs no change, only a rebuild.
 
 `XRD_*` variables are ignored; `xrootd` and `xrdcl-pelican-fdp` are no longer needed. URL writes now return `ENOTSUP`.
 

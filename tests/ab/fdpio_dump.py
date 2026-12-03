@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Dump what a libfdpio2 build returns for a URL set, as JSON, for A/B diffs.
+"""Dump what a libfdpio build (any version, incl. libfdpio2) returns for a URL set, as JSON, for A/B diffs.
 
-usage: fdpio_dump.py LIBFDPIO2_SO URLS_TXT > out.json
+usage: fdpio_dump.py LIBFDPIO_SO URLS_TXT > out.json
 """
 import ctypes
 import hashlib

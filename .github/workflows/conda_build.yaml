@@ -66,7 +66,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF#refs/tags/staging-}"
           shopt -s nullglob
-          built=(${HOME}/outdir/${{ matrix.subdir }}/libfdpio2-${VERSION}-*.conda)
+          built=(${HOME}/outdir/${{ matrix.subdir }}/libfdpio-${VERSION}-*.conda)
           if [ ${#built[@]} -eq 0 ]; then
             echo "::error::tag says ${VERSION}, but nothing of that version was built."
             ls -la ${HOME}/outdir/*/ || true
@@ -77,7 +77,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/staging-')
         run: |
           VERSION="${GITHUB_REF#refs/tags/staging-}"
-          for f in ${HOME}/outdir/${{ matrix.subdir }}/libfdpio2-${VERSION}-*.conda; do
+          for f in ${HOME}/outdir/${{ matrix.subdir }}/libfdpio-${VERSION}-*.conda; do
             rattler-build upload anaconda \
               --owner ga-fdp \
               --channel staging \
@@ -96,7 +96,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF#refs/tags/staging-}"
           python3 .github/scripts/channel_tools.py retire \
-            libfdpio2 "${VERSION}" "${RUNNER_TEMP}/attic"
+            libfdpio "${VERSION}" "${RUNNER_TEMP}/attic"
 
       - name: Keep the retired bytes off-channel
         if: always() && startsWith(github.ref, 'refs/tags/staging-')
@@ -121,4 +121,4 @@ jobs:
           VERSION="${GITHUB_REF#refs/tags/release-}"
           # NOT `anaconda move`: it ignores the version and moves everything
           # in the source label. See fdp-core spec section 4.2.
-          python3 .github/scripts/channel_tools.py promote libfdpio2 "${VERSION}"
+          python3 .github/scripts/channel_tools.py promote libfdpio "${VERSION}"
