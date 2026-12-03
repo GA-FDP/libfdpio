@@ -1,0 +1,12 @@
+# files: whole-file sha256, three offset reads, stat
+file pelican://osg-htc.org:443/fdp-d3d/archives/ptdata/ptdata3/16592x/165920.MAG
+file pelican://osg-htc.org:443/fdp-d3d/archives/ptdata/ptdata3/16592x/165920.NBI
+file pelican://osg-htc.org:443/fdp-d3d/archives/ptdata/ptdata3/16592x/165920.ECE
+file pelican://osg-htc.org:443/fdp-d3d/archives/ptdata/ptdata3/16592x/165920.GAS
+file pelican://osg-htc.org:443/fdp-d3d/archives/ptdata/ptdata3/16592x/165920.PCS
+file pelican://osg-htc.org:443/fdp-d3d/archives/ptdata/ptdata3/16592x/165920.BCI
+file pelican://osg-htc.org:443/fdp-d3d/archives/index/json/json_indexes_2026-06-23_15:20:51/2000/200000.json
+# directories: sorted (name, is_dir) listing and stat
+dir pelican://osg-htc.org:443/fdp-d3d/archives/index/json/
+dir pelican://osg-htc.org:443/fdp-d3d/archives/ptdata/ptdata3/16592x/
+dir pelican://osg-htc.org:443/fdp-d3d/archives/index/json/json_indexes_2026-06-23_15:20:51/2000/
