@@ -1,0 +1,6 @@
+{
+  global:
+    fdpio_*;
+  local:
+    *;
+};

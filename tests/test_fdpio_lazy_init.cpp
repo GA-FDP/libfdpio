@@ -6,7 +6,7 @@ you may not use this file except in compliance with the License.
 */
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include <doctest.h>
+#include <doctest/doctest.h>
 
 #include <fdpio.h>
 

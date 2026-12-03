@@ -1,19 +1,20 @@
-[project]
+[workspace]
 name = "libfdpio2"
-channels = ["ga-fdp", "conda-forge"]
-platforms = ["linux-64"]
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64"]
 
 [dependencies]
 cmake = "*"
 make = "*"
 pkg-config = "*"
 cxx-compiler = "*"
-xrootd = "*"
-xrdcl-pelican-fdp = "*"
-certifi = "*"
+libcurl = ">=8"
+tinyxml2 = ">=10"
+doctest = "*"
+python = ">=3.11"
 
 [tasks]
 configure = "cmake -S . -B build -DCMAKE_PREFIX_PATH=$CONDA_PREFIX"
-build = { cmd = "cmake --build build", depends-on = ["configure"] }
+build = { cmd = "cmake --build build -j4", depends-on = ["configure"] }
 test = { cmd = "cd build && ctest --output-on-failure", depends-on = ["build"] }
 clean = "rm -rf build"
