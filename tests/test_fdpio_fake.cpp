@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <fcntl.h>
+#include "fdpio.h"
 #include "http.hpp"
 
 using namespace fdpio;
@@ -176,6 +178,32 @@ TEST_CASE("resolve: the token never reaches the director or the resolved URL") {
     REQUIRE(resolve("pelican://" + fed() + "/ns/small.txt", out, e, err));
     CHECK(out == "http://" + fed() + "/ns/small.txt");
     CHECK(out.find("authz") == std::string::npos);
+}
+
+TEST_CASE("resolve: a transport error through a cached origin sends the next open to the director") {
+    reset_caches();
+    setenv("FDPIO_RETRIES", "1", 1);
+    int before = director_hits();
+    std::string url = "pelican://" + fed() + "/deadns/x.bin";
+    CHECK(fdpio_open(url.c_str(), O_RDONLY) == -1);
+    CHECK(errno == ECONNREFUSED);
+    CHECK(fdpio_open(url.c_str(), O_RDONLY) == -1);
+    CHECK(director_hits() == before + 2);   // the dead origin was not reused from the cache
+    unsetenv("FDPIO_RETRIES");
+}
+
+TEST_CASE("resolve: forget_origin drops the cached entry") {
+    reset_caches();
+    std::string out, err; int e = 0;
+    REQUIRE(resolve("pelican://" + fed() + "/ns/small.txt", out, e, err));
+    CHECK(origin_cache_size() == 1);
+    forget_origin("http://" + fed() + "/nsx/other");     // not under the cached base
+    CHECK(origin_cache_size() == 1);
+    forget_origin(out);
+    CHECK(origin_cache_size() == 0);
+    int before = director_hits();
+    REQUIRE(resolve("pelican://" + fed() + "/ns/small.txt", out, e, err));
+    CHECK(director_hits() == before + 1);
 }
 
 TEST_CASE("resolve: unknown namespace is ENOENT") {

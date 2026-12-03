@@ -227,3 +227,16 @@ TEST_CASE("token file: surrounding whitespace and CRLF are trimmed") {
     unsetenv("BEARER_TOKEN_FILE");
     unsetenv("BEARER_TOKEN");
 }
+
+TEST_CASE("origin cache: the same Link twice is one entry") {
+    reset_caches();
+    LinkEntry e;
+    e.link = "https://o.example:8443/fdp-d3d/a/b.bin"; e.prio = 1; e.depth = 2;
+    remember_origin("osg-htc.org:443", e);
+    remember_origin("osg-htc.org:443", e);
+    CHECK(origin_cache_size() == 1);
+    e.link = "https://p.example:8443/fdp-d3d/c.bin"; e.depth = 1;   // same prefix, new origin
+    remember_origin("osg-htc.org:443", e);
+    CHECK(origin_cache_size() == 1);
+    reset_caches();
+}
