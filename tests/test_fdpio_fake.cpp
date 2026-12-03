@@ -60,3 +60,39 @@ TEST_CASE("http: no redirect following when asked") {
     CHECK_FALSE(resp.header("link").empty());
 }
 
+#include "pelican.hpp"
+#include <regex>
+
+static int director_hits() {
+    HttpRequest r; r.url = "http://" + fed() + "/stats";
+    auto s = perform(r).body;
+    std::smatch m;
+    std::regex_search(s, m, std::regex("\"director\": (\\d+)"));
+    return std::stoi(m[1]);
+}
+
+TEST_CASE("resolve: pelican URL goes to the origin, then hits the cache") {
+    reset_caches();
+    std::string out, err; int e = 0;
+    int before = director_hits();
+    // Deep path first: the cached prefix must be the namespace (/ns), not the
+    // first `depth` components (/ns/dir), or the second lookup misses.
+    REQUIRE(resolve("pelican://" + fed() + "/ns/dir/a.bin", out, e, err));
+    CHECK(out == "http://" + fed() + "/ns/dir/a.bin");
+    REQUIRE(resolve("pelican://" + fed() + "/ns/small.txt", out, e, err));
+    CHECK(out == "http://" + fed() + "/ns/small.txt");
+    CHECK(director_hits() == before + 1);   // second path served from the Link prefix
+}
+
+TEST_CASE("resolve: unknown namespace is ENOENT") {
+    reset_caches();
+    std::string out, err; int e = 0;
+    CHECK_FALSE(resolve("pelican://" + fed() + "/nope/x", out, e, err));
+    CHECK(e == ENOENT);
+}
+
+TEST_CASE("resolve: root:// and https:// bypass the director") {
+    std::string out, err; int e = 0;
+    REQUIRE(resolve("root://o.example:8443/x", out, e, err));
+    CHECK(out == "https://o.example:8443/x");
+}
