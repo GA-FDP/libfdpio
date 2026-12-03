@@ -204,3 +204,26 @@ TEST_CASE("token_allowed: a URL with userinfo never gets the token") {
     CHECK_FALSE(token_allowed("https://:pw@origin.example/x"));
     unsetenv("FDPIO_DISCOVERY_SCHEME");
 }
+
+#include <cstdio>
+#include <string>
+#include <unistd.h>
+#include "fdpio.h"
+
+TEST_CASE("token file: surrounding whitespace and CRLF are trimmed") {
+    char path[] = "/tmp/fdpio_token_XXXXXX";
+    int fd = mkstemp(path);
+    REQUIRE(fd >= 0);
+    const char body[] = "  tok123\t \r\nsecond line\n";
+    REQUIRE(write(fd, body, sizeof body - 1) == static_cast<ssize_t>(sizeof body - 1));
+    close(fd);
+    unsetenv("BEARER_TOKEN");
+    setenv("BEARER_TOKEN_FILE", path, 1);
+    REQUIRE(fdpio_init() == 0);
+    const char *tok = std::getenv("BEARER_TOKEN");
+    REQUIRE(tok != nullptr);
+    CHECK(std::string(tok) == "tok123");
+    unlink(path);
+    unsetenv("BEARER_TOKEN_FILE");
+    unsetenv("BEARER_TOKEN");
+}

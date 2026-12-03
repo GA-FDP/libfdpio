@@ -172,6 +172,10 @@ int fdpio_init(void) {
             if (ifs.is_open()) {
                 std::string token;
                 std::getline(ifs, token);
+                // Drop surrounding whitespace, including a CRLF file's '\r'.
+                const char *ws = " \t\r\n\v\f";
+                size_t a = token.find_first_not_of(ws);
+                token = a == std::string::npos ? "" : token.substr(a, token.find_last_not_of(ws) - a + 1);
                 if (!token.empty()) setenv("BEARER_TOKEN", token.c_str(), 1);
             }
         }
