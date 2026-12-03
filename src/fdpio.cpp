@@ -14,17 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// libfdpio v2.0: POSIX-style I/O over native POSIX (local) and
-// XrdCl::File (URL). No XrdPosix in the chain — the destructor race in
-// XrdPosixObject::Shutdown that aborted ~50% of pelican-using processes
-// at exit is gone because libXrdPosixPreload is never loaded.
+// libfdpio v3 (in progress): POSIX-style I/O over native POSIX (local) and
+// libcurl (URL). The URL transport is stubbed until the http/pelican/davxml
+// modules land; every URL operation fails with ENOSYS.
 
 #include <fdpio.h>
-
-#include <XrdCl/XrdClFile.hh>
-#include <XrdCl/XrdClFileSystem.hh>
-#include <XrdCl/XrdClURL.hh>
-#include <XrdCl/XrdClXRootDResponses.hh>
 
 #include <atomic>
 #include <cerrno>
@@ -33,6 +27,9 @@ limitations under the License.
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
@@ -49,13 +46,8 @@ namespace {
 constexpr int SYNTH_FD_BASE = 1 << 20;
 
 struct FdEntry {
-    std::unique_ptr<XrdCl::File> file;
-    uint64_t pos = 0;   // libfdpio tracks lseek position; XrdCl is
-                        // offset-based and has no kernel cursor.
-    uint64_t size = 0;  // Cached at open via XrdCl::File::Stat. Used by
-                        // fdpio_read to short-circuit reads past EOF
-                        // (XrdCl returns a non-OK status for those, but
-                        // POSIX read() must return 0 at EOF, not -1).
+    uint64_t pos = 0;   // libfdpio tracks the lseek position itself.
+    uint64_t size = 0;  // Cached at open; reads clamp at EOF.
     bool size_known = false;
 };
 
@@ -89,27 +81,22 @@ void set_error(const char *msg) {
     g_errbuf[sizeof(g_errbuf) - 1] = '\0';
 }
 
-void set_error_status(const XrdCl::XRootDStatus &st) {
-    set_error(st.ToString().c_str());
-}
-
 void set_error_errno() {
     set_error(std::strerror(errno));
 }
 
-// Map XRootD error codes to errno. Anything we don't have a clean
-// mapping for becomes EIO so callers can still fail predictably.
-int errno_from_status(const XrdCl::XRootDStatus &st) {
-    using namespace XrdCl;
-    switch (st.code) {
-        case errNotFound:         return ENOENT;
-        case errAuthFailed:       return EACCES;
-        case errOperationExpired: return ETIMEDOUT;
-        case errInvalidArgs:      return EINVAL;
-        case errSocketError:      return ECONNRESET;
-        case errNotSupported:     return ENOTSUP;
-        default:                  return EIO;
-    }
+// No synthetic fd can exist yet, so every one is a bad fd (EBADF, as before).
+int stub_fd(const char *who) {
+    // The fd table is empty until the HTTP transport lands (Task 7).
+    errno = EBADF;
+    set_error((std::string(who) + ": bad fd").c_str());
+    return -1;
+}
+
+int stub_url() {
+    errno = ENOSYS;
+    set_error("v3: not yet");
+    return -1;
 }
 
 void parse_protocols(const char *raw) {
@@ -129,7 +116,7 @@ void parse_protocols(const char *raw) {
 // which is defined in the extern "C" block below.
 extern "C" int fdpio_init(void);
 
-// Lazy-init bookkeeping. Each public entry point that needs XrdCl state
+// Lazy-init bookkeeping. Each public entry point that needs transport state
 // (fdpio_open, fdpio_stat) calls ensure_initialized() before doing work.
 // Pre-2.0.2 callers had to call fdpio_init() themselves; that contract is
 // preserved (still callable, still idempotent), but no longer required.
@@ -138,7 +125,7 @@ std::mutex      g_init_mutex;
 std::once_flag  g_atfork_once;
 
 void atfork_child() {
-    // After fork, the parent's XrdCl plugin manager + sockets are unusable
+    // After fork, the parent's transport state is unusable
     // in the child. Reset so the next URL op re-initializes locally.
     g_initialized.store(false, std::memory_order_relaxed);
 }
@@ -162,7 +149,7 @@ int ensure_initialized() {
 extern "C" {
 
 int fdpio_init(void) {
-    // Protocol list (URL schemes routed through XrdCl).
+    // Protocol list (URL schemes handled as URLs).
     const char *protos = std::getenv("FDPIO_PROTOCOLS");
     parse_protocols(protos ? protos
                             : "pelican,http,https,xroot,xroots,root,roots");
@@ -188,9 +175,6 @@ int fdpio_init(void) {
         }
     }
 
-    // Allow plaintext HTTP for xrdcl-pelican (matches v1).
-    setenv("XRDCP_ALLOW_HTTP", "true", 0);
-
     g_errbuf[0] = '\0';
     return 0;
 }
@@ -199,9 +183,6 @@ void fdpio_cleanup(void) {
     // Close any URL handles still open. Native fds are the caller's
     // responsibility (we only track the ones we minted).
     std::lock_guard<std::mutex> lk(g_table_mu);
-    for (auto &kv : g_table) {
-        if (kv.second.file) kv.second.file->Close();
-    }
     g_table.clear();
 }
 
@@ -250,58 +231,7 @@ int fdpio_open(const char *path, int oflag, ...) {
         return fd;
     }
 
-    // URL path: open via XrdCl::File and return a synthetic fd.
-    using XrdCl::OpenFlags;
-
-    // Translate POSIX open flags to XrdCl::OpenFlags. v2 only supports
-    // the cases ptdata and mdsplus actually use:
-    //   O_RDONLY            -> Read
-    //   O_WRONLY|O_CREAT    -> New (or Delete if O_TRUNC)
-    //   O_RDWR              -> Update
-    OpenFlags::Flags xrd_flags;
-    int access = oflag & O_ACCMODE;
-    if (access == O_RDONLY) {
-        xrd_flags = OpenFlags::Read;
-    } else if (access == O_WRONLY) {
-        xrd_flags = (oflag & O_TRUNC) ? OpenFlags::Delete : OpenFlags::New;
-    } else if (access == O_RDWR) {
-        xrd_flags = OpenFlags::Update;
-    } else {
-        errno = EINVAL;
-        set_error("fdpio_open: unsupported access flags");
-        return -1;
-    }
-
-    auto file = std::make_unique<XrdCl::File>();
-    auto st = file->Open(std::string(path), xrd_flags);
-    if (!st.IsOK()) {
-        set_error_status(st);
-        errno = errno_from_status(st);
-        return -1;
-    }
-
-    // Cache the file size so fdpio_read can detect EOF without making a
-    // call that XrdCl::File would reject. Stat(force=false, ...) uses
-    // the cached open-time response when available, avoiding an extra
-    // network round-trip; if it fails (some servers don't pre-populate
-    // StatInfo), size_known stays false and fdpio_read falls back to
-    // its legacy behaviour.
-    uint64_t size = 0;
-    bool size_known = false;
-    if ((oflag & O_ACCMODE) == O_RDONLY) {
-        XrdCl::StatInfo *info = nullptr;
-        auto sst = file->Stat(false, info);
-        if (sst.IsOK() && info) {
-            size = info->GetSize();
-            size_known = true;
-        }
-        delete info;
-    }
-
-    std::lock_guard<std::mutex> lk(g_table_mu);
-    int fd = g_next_fd++;
-    g_table.emplace(fd, FdEntry{std::move(file), 0, size, size_known});
-    return fd;
+    return stub_url();
 }
 int fdpio_close(int fildes) {
     if (fildes < SYNTH_FD_BASE) {
@@ -310,25 +240,13 @@ int fdpio_close(int fildes) {
         return rc;
     }
 
-    // Move the unique_ptr out of the table while holding the lock,
-    // then call Close() / let the destructor run *outside* the lock.
-    // XrdCl::File destruction can block (cancel pending callbacks);
-    // holding g_table_mu during that would deadlock other callers.
-    std::unique_ptr<XrdCl::File> file;
     {
         std::lock_guard<std::mutex> lk(g_table_mu);
         auto it = g_table.find(fildes);
         if (it == g_table.end()) {
             errno = EBADF; set_error("fdpio_close: bad fd"); return -1;
         }
-        file = std::move(it->second.file);
         g_table.erase(it);
-    }
-    auto st = file->Close();
-    if (!st.IsOK()) {
-        set_error_status(st);
-        errno = errno_from_status(st);
-        return -1;
     }
     return 0;
 }
@@ -340,45 +258,7 @@ ssize_t fdpio_read(int fildes, void *buf, size_t nbyte) {
         return n;
     }
 
-    XrdCl::File *file;
-    uint64_t off, size;
-    bool size_known;
-    {
-        std::lock_guard<std::mutex> lk(g_table_mu);
-        auto it = g_table.find(fildes);
-        if (it == g_table.end()) {
-            errno = EBADF; set_error("fdpio_read: bad fd"); return -1;
-        }
-        file = it->second.file.get();
-        off  = it->second.pos;
-        size = it->second.size;
-        size_known = it->second.size_known;
-    }
-
-    // POSIX read() returns 0 at EOF, never -1. XrdCl::File::Read past
-    // end returns a non-OK status ("Error response: bad address") which
-    // we'd otherwise propagate as -1. Short-circuit reads at/past EOF
-    // and clamp the request length so the last successful read returns
-    // exactly what's left.
-    if (size_known) {
-        if (off >= size) return 0;
-        if (off + nbyte > size) nbyte = static_cast<size_t>(size - off);
-    }
-
-    uint32_t got = 0;
-    auto st = file->Read(off, static_cast<uint32_t>(nbyte), buf, got);
-    if (!st.IsOK()) {
-        set_error_status(st);
-        errno = errno_from_status(st);
-        return -1;
-    }
-
-    {
-        std::lock_guard<std::mutex> lk(g_table_mu);
-        auto it = g_table.find(fildes);
-        if (it != g_table.end()) it->second.pos += got;
-    }
-    return static_cast<ssize_t>(got);
+    return stub_fd("fdpio_read");
 }
 
 ssize_t fdpio_write(int fildes, const void *buf, size_t nbyte) {
@@ -388,31 +268,7 @@ ssize_t fdpio_write(int fildes, const void *buf, size_t nbyte) {
         return n;
     }
 
-    XrdCl::File *file;
-    uint64_t off;
-    {
-        std::lock_guard<std::mutex> lk(g_table_mu);
-        auto it = g_table.find(fildes);
-        if (it == g_table.end()) {
-            errno = EBADF; set_error("fdpio_write: bad fd"); return -1;
-        }
-        file = it->second.file.get();
-        off  = it->second.pos;
-    }
-
-    auto st = file->Write(off, static_cast<uint32_t>(nbyte), buf);
-    if (!st.IsOK()) {
-        set_error_status(st);
-        errno = errno_from_status(st);
-        return -1;
-    }
-
-    {
-        std::lock_guard<std::mutex> lk(g_table_mu);
-        auto it = g_table.find(fildes);
-        if (it != g_table.end()) it->second.pos += nbyte;
-    }
-    return static_cast<ssize_t>(nbyte);
+    return stub_fd("fdpio_write");
 }
 off_t fdpio_lseek(int fildes, off_t offset, int whence) {
     if (fildes < SYNTH_FD_BASE) {
@@ -421,52 +277,7 @@ off_t fdpio_lseek(int fildes, off_t offset, int whence) {
         return r;
     }
 
-    std::lock_guard<std::mutex> lk(g_table_mu);
-    auto it = g_table.find(fildes);
-    if (it == g_table.end()) {
-        errno = EBADF; set_error("fdpio_lseek: bad fd"); return -1;
-    }
-    FdEntry &entry = it->second;
-    uint64_t new_pos = entry.pos;
-
-    switch (whence) {
-        case SEEK_SET:
-            if (offset < 0) { errno = EINVAL; return -1; }
-            new_pos = static_cast<uint64_t>(offset);
-            break;
-        case SEEK_CUR: {
-            int64_t signed_pos = static_cast<int64_t>(entry.pos) + offset;
-            if (signed_pos < 0) { errno = EINVAL; return -1; }
-            new_pos = static_cast<uint64_t>(signed_pos);
-            break;
-        }
-        case SEEK_END: {
-            // Issue Stat to learn the size; do it without releasing the
-            // lock since Stat is fast (cached XrdCl response) and lseek
-            // is rarely called from many threads at once.
-            XrdCl::StatInfo *info = nullptr;
-            auto st = entry.file->Stat(false, info);
-            if (!st.IsOK()) {
-                delete info;
-                set_error_status(st);
-                errno = errno_from_status(st);
-                return -1;
-            }
-            int64_t signed_pos =
-                static_cast<int64_t>(info->GetSize()) + offset;
-            delete info;
-            if (signed_pos < 0) { errno = EINVAL; return -1; }
-            new_pos = static_cast<uint64_t>(signed_pos);
-            break;
-        }
-        default:
-            errno = EINVAL;
-            set_error("fdpio_lseek: bad whence");
-            return -1;
-    }
-
-    entry.pos = new_pos;
-    return static_cast<off_t>(new_pos);
+    return stub_fd("fdpio_lseek");
 }
 
 int fdpio_stat(const char *path, struct stat *out) {
@@ -482,30 +293,7 @@ int fdpio_stat(const char *path, struct stat *out) {
         return rc;
     }
 
-    XrdCl::URL url(std::string{path});
-    if (!url.IsValid()) {
-        errno = EINVAL; set_error("fdpio_stat: invalid URL"); return -1;
-    }
-    XrdCl::FileSystem fs(url);
-    XrdCl::StatInfo *info = nullptr;
-    auto st = fs.Stat(url.GetPath(), info);
-    if (!st.IsOK()) {
-        delete info;
-        set_error_status(st);
-        errno = errno_from_status(st);
-        return -1;
-    }
-
-    std::memset(out, 0, sizeof(*out));
-    out->st_size  = info->GetSize();
-    out->st_mtime = info->GetModTime();
-    mode_t mode   = 0;
-    if (info->TestFlags(XrdCl::StatInfo::IsReadable)) mode |= S_IRUSR;
-    if (info->TestFlags(XrdCl::StatInfo::IsWritable)) mode |= S_IWUSR;
-    mode |= info->TestFlags(XrdCl::StatInfo::IsDir) ? S_IFDIR : S_IFREG;
-    out->st_mode = mode;
-    delete info;
-    return 0;
+    return stub_url();
 }
 
 int fdpio_listdir(const char *path,
@@ -557,30 +345,7 @@ int fdpio_listdir(const char *path,
         return rc;
     }
 
-    XrdCl::URL url(std::string{path});
-    if (!url.IsValid()) {
-        errno = EINVAL; set_error("fdpio_listdir: invalid URL"); return -1;
-    }
-    XrdCl::FileSystem fs(url);
-    XrdCl::DirectoryList *list = nullptr;
-    auto st = fs.DirList(url.GetPath(), XrdCl::DirListFlags::Stat, list);
-    if (!st.IsOK()) {
-        delete list;
-        set_error_status(st);
-        errno = errno_from_status(st);
-        return -1;
-    }
-    int rc = 0;
-    for (auto it = list->Begin(); it != list->End(); ++it) {
-        XrdCl::DirectoryList::ListEntry *entry = *it;
-        const std::string &name = entry->GetName();
-        XrdCl::StatInfo *info = entry->GetStatInfo();
-        int is_dir = (info && info->TestFlags(XrdCl::StatInfo::IsDir)) ? 1 : 0;
-        rc = cb(name.c_str(), is_dir, ctx);
-        if (rc != 0) break;
-    }
-    delete list;
-    return rc;
+    return stub_url();
 }
 
 }  // extern "C"
