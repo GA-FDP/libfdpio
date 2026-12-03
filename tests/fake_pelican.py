@@ -61,6 +61,9 @@ class Handler(BaseHTTPRequestHandler):
         return f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def _route(self):
+        # Always consume the request body: an unread body (PROPFIND answered
+        # 403/404 early) would corrupt the next request on a kept-alive socket.
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if path == "/.well-known/pelican-configuration":
             _bump("discovery")
@@ -112,8 +115,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _propfind(self, path, fs):
         depth = self.headers.get("Depth", "1")
-        n = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(n)
         items = [(path, fs)]
         if depth == "1" and os.path.isdir(fs):
             for name in sorted(os.listdir(fs)):
