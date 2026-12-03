@@ -14,12 +14,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// libfdpio v3 (in progress): POSIX-style I/O over native POSIX (local) and
-// libcurl (URL). The URL transport is stubbed until the http/pelican/davxml
-// modules land; every URL operation fails with ENOSYS.
+// libfdpio v3: POSIX-style I/O over native POSIX (local) and libcurl (URL).
 
 #include <fdpio.h>
 
+#include "http.hpp"
+#include "pelican.hpp"
+#include "davxml.hpp"
+
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdarg>
@@ -46,9 +49,12 @@ namespace {
 constexpr int SYNTH_FD_BASE = 1 << 20;
 
 struct FdEntry {
-    uint64_t pos = 0;   // libfdpio tracks the lseek position itself.
-    uint64_t size = 0;  // Cached at open; reads clamp at EOF.
+    std::string url;          // resolved http(s) URL
+    uint64_t pos = 0;         // libfdpio tracks the lseek position itself.
+    uint64_t size = 0;        // Cached at open; reads clamp at EOF.
     bool size_known = false;
+    std::string ra;           // read-ahead buffer (FDPIO_MIN_READ)
+    uint64_t ra_off = 0;      // file offset of ra[0]
 };
 
 // Immortal (intentionally-leaked) globals. These are bound to heap objects
@@ -85,18 +91,19 @@ void set_error_errno() {
     set_error(std::strerror(errno));
 }
 
-// No synthetic fd can exist yet, so every one is a bad fd (EBADF, as before).
-int stub_fd(const char *who) {
-    // The fd table is empty until the HTTP transport lands (Task 7).
-    errno = EBADF;
-    set_error((std::string(who) + ": bad fd").c_str());
-    return -1;
+void set_error_http(const fdpio::HttpResponse &r, const std::string &url) {
+    set_error(fdpio::describe(r, url).c_str());
 }
 
 int stub_url() {
     errno = ENOSYS;
     set_error("v3: not yet");
     return -1;
+}
+
+size_t min_read() {
+    const char *v = std::getenv("FDPIO_MIN_READ");
+    return v && *v ? static_cast<size_t>(std::strtoull(v, nullptr, 10)) : 0;
 }
 
 void parse_protocols(const char *raw) {
@@ -128,6 +135,7 @@ void atfork_child() {
     // After fork, the parent's transport state is unusable
     // in the child. Reset so the next URL op re-initializes locally.
     g_initialized.store(false, std::memory_order_relaxed);
+    fdpio::on_fork_child();
 }
 
 int ensure_initialized() {
@@ -180,8 +188,8 @@ int fdpio_init(void) {
 }
 
 void fdpio_cleanup(void) {
-    // Close any URL handles still open. Native fds are the caller's
-    // responsibility (we only track the ones we minted).
+    // Drop URL handle entries (no connections are held per fd). Native fds are
+    // the caller's responsibility (we only track the ones we minted).
     std::lock_guard<std::mutex> lk(g_table_mu);
     g_table.clear();
 }
@@ -231,7 +239,28 @@ int fdpio_open(const char *path, int oflag, ...) {
         return fd;
     }
 
-    return stub_url();
+    if ((oflag & O_ACCMODE) != O_RDONLY) {
+        errno = ENOTSUP;
+        set_error("fdpio_open: URLs are read-only in libfdpio 3");
+        return -1;
+    }
+    std::string https; int e = 0; std::string err;
+    if (!fdpio::resolve(path, https, e, err)) { errno = e; set_error(err.c_str()); return -1; }
+    fdpio::HttpRequest r; r.method = "HEAD"; r.url = https;
+    auto resp = fdpio::perform(r);
+    if (resp.status != 200) {
+        set_error_http(resp, https);
+        errno = fdpio::errno_for(resp);
+        return -1;
+    }
+    FdEntry ent;
+    ent.url = https;
+    std::string cl = resp.header("content-length");
+    if (!cl.empty()) { ent.size = std::strtoull(cl.c_str(), nullptr, 10); ent.size_known = true; }
+    std::lock_guard<std::mutex> lk(g_table_mu);
+    int fd = g_next_fd++;
+    g_table.emplace(fd, std::move(ent));
+    return fd;
 }
 int fdpio_close(int fildes) {
     if (fildes < SYNTH_FD_BASE) {
@@ -258,7 +287,53 @@ ssize_t fdpio_read(int fildes, void *buf, size_t nbyte) {
         return n;
     }
 
-    return stub_fd("fdpio_read");
+    std::string url; uint64_t off, size; bool size_known;
+    {
+        std::lock_guard<std::mutex> lk(g_table_mu);
+        auto it = g_table.find(fildes);
+        if (it == g_table.end()) { errno = EBADF; set_error("fdpio_read: bad fd"); return -1; }
+        FdEntry &e = it->second;
+        // Serve from the read-ahead buffer when it covers the request.
+        if (!e.ra.empty() && e.pos >= e.ra_off && e.pos + nbyte <= e.ra_off + e.ra.size()) {
+            std::memcpy(buf, e.ra.data() + (e.pos - e.ra_off), nbyte);
+            e.pos += nbyte;
+            return static_cast<ssize_t>(nbyte);
+        }
+        url = e.url; off = e.pos; size = e.size; size_known = e.size_known;
+    }
+    if (nbyte == 0) return 0;
+    if (size_known) {
+        if (off >= size) return 0;
+        if (off + nbyte > size) nbyte = static_cast<size_t>(size - off);
+    }
+    size_t want = std::max(nbyte, min_read());
+    if (size_known && off + want > size) want = static_cast<size_t>(size - off);
+    std::string tmp;
+    char *dst = static_cast<char *>(buf);
+    if (want > nbyte) { tmp.resize(want); dst = &tmp[0]; }
+
+    fdpio::HttpRequest r;
+    r.url = url; r.range_first = static_cast<long long>(off);
+    r.range_last = static_cast<long long>(off + want - 1);
+    r.sink = dst; r.sink_cap = want;
+    auto resp = fdpio::perform(r);
+    if (resp.status == 416) return 0;                    // wholly past EOF (size unknown)
+    if (resp.status != 206 && resp.status != 200) {
+        set_error_http(resp, url);
+        errno = fdpio::errno_for(resp);
+        return -1;
+    }
+    size_t got = resp.sink_len;
+    size_t give = std::min(got, nbyte);
+    if (dst != buf) std::memcpy(buf, dst, give);
+
+    std::lock_guard<std::mutex> lk(g_table_mu);
+    auto it = g_table.find(fildes);
+    if (it != g_table.end()) {
+        it->second.pos = off + give;
+        if (dst != buf) { tmp.resize(got); it->second.ra = std::move(tmp); it->second.ra_off = off; }
+    }
+    return static_cast<ssize_t>(give);
 }
 
 ssize_t fdpio_write(int fildes, const void *buf, size_t nbyte) {
@@ -268,7 +343,9 @@ ssize_t fdpio_write(int fildes, const void *buf, size_t nbyte) {
         return n;
     }
 
-    return stub_fd("fdpio_write");
+    errno = ENOTSUP;
+    set_error("fdpio_write: URLs are read-only in libfdpio 3");
+    return -1;
 }
 off_t fdpio_lseek(int fildes, off_t offset, int whence) {
     if (fildes < SYNTH_FD_BASE) {
@@ -277,7 +354,41 @@ off_t fdpio_lseek(int fildes, off_t offset, int whence) {
         return r;
     }
 
-    return stub_fd("fdpio_lseek");
+    std::string url; uint64_t pos, size; bool size_known;
+    {
+        std::lock_guard<std::mutex> lk(g_table_mu);
+        auto it = g_table.find(fildes);
+        if (it == g_table.end()) { errno = EBADF; set_error("fdpio_lseek: bad fd"); return -1; }
+        url = it->second.url; pos = it->second.pos;
+        size = it->second.size; size_known = it->second.size_known;
+    }
+    long long base;
+    if (whence == SEEK_SET) base = 0;
+    else if (whence == SEEK_CUR) base = static_cast<long long>(pos);
+    else if (whence == SEEK_END) {
+        if (!size_known) {
+            fdpio::HttpRequest r; r.method = "HEAD"; r.url = url;
+            auto resp = fdpio::perform(r);
+            std::string cl = resp.header("content-length");
+            if (resp.status != 200 || cl.empty()) {
+                set_error_http(resp, url);
+                errno = resp.status == 200 ? EIO : fdpio::errno_for(resp);
+                return -1;
+            }
+            size = std::strtoull(cl.c_str(), nullptr, 10);
+            std::lock_guard<std::mutex> lk(g_table_mu);
+            auto it = g_table.find(fildes);
+            if (it != g_table.end()) { it->second.size = size; it->second.size_known = true; }
+        }
+        base = static_cast<long long>(size);
+    } else { errno = EINVAL; set_error("fdpio_lseek: bad whence"); return -1; }
+    long long np = base + static_cast<long long>(offset);
+    if (np < 0) { errno = EINVAL; set_error("fdpio_lseek: negative offset"); return -1; }
+    std::lock_guard<std::mutex> lk(g_table_mu);
+    auto it = g_table.find(fildes);
+    if (it == g_table.end()) { errno = EBADF; set_error("fdpio_lseek: bad fd"); return -1; }
+    it->second.pos = static_cast<uint64_t>(np);
+    return static_cast<off_t>(np);
 }
 
 int fdpio_stat(const char *path, struct stat *out) {

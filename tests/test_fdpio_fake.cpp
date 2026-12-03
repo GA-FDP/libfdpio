@@ -96,3 +96,79 @@ TEST_CASE("resolve: root:// and https:// bypass the director") {
     REQUIRE(resolve("root://o.example:8443/x", out, e, err));
     CHECK(out == "https://o.example:8443/x");
 }
+
+#include <fcntl.h>
+#include <vector>
+#include "fdpio.h"
+
+static std::string purl(const char *p) { return "pelican://" + fed() + p; }
+
+TEST_CASE("fdpio: open/read/close a pelican URL") {
+    int fd = fdpio_open(purl("/ns/small.txt").c_str(), O_RDONLY);
+    REQUIRE(fd >= (1 << 20));
+    char buf[64];
+    ssize_t n = fdpio_read(fd, buf, sizeof buf);
+    CHECK(n == 14);
+    CHECK(std::string(buf, 14) == "hello pelican\n");
+    CHECK(fdpio_read(fd, buf, sizeof buf) == 0);   // EOF is 0, not -1
+    CHECK(fdpio_close(fd) == 0);
+}
+
+TEST_CASE("fdpio: chunked read of big.bin matches the generator") {
+    int fd = fdpio_open(purl("/ns/big.bin").c_str(), O_RDONLY);
+    REQUIRE(fd >= 0);
+    std::vector<unsigned char> all;
+    unsigned char buf[100000];
+    ssize_t n;
+    while ((n = fdpio_read(fd, buf, sizeof buf)) > 0) all.insert(all.end(), buf, buf + n);
+    CHECK(n == 0);
+    REQUIRE(all.size() == 3u * 1024 * 1024);
+    bool ok = true;
+    for (size_t i = 0; i < all.size(); ++i) ok &= all[i] == (i * 7 + 3) % 251;
+    CHECK(ok);
+    fdpio_close(fd);
+}
+
+TEST_CASE("fdpio: lseek SET/CUR/END") {
+    int fd = fdpio_open(purl("/ns/big.bin").c_str(), O_RDONLY);
+    CHECK(fdpio_lseek(fd, 1000, SEEK_SET) == 1000);
+    unsigned char b[3];
+    REQUIRE(fdpio_read(fd, b, 3) == 3);
+    CHECK(b[0] == (1000 * 7 + 3) % 251);
+    CHECK(fdpio_lseek(fd, 0, SEEK_CUR) == 1003);
+    CHECK(fdpio_lseek(fd, -10, SEEK_END) == 3 * 1024 * 1024 - 10);
+    CHECK(fdpio_read(fd, b, 3) == 3);
+    CHECK(fdpio_lseek(fd, 100, SEEK_END) == 3 * 1024 * 1024 + 100);
+    CHECK(fdpio_read(fd, b, 3) == 0);
+    fdpio_close(fd);
+}
+
+TEST_CASE("fdpio: errors") {
+    CHECK(fdpio_open(purl("/ns/missing").c_str(), O_RDONLY) == -1);
+    CHECK(errno == ENOENT);
+    CHECK(fdpio_open(purl("/ns/small.txt").c_str(), O_WRONLY | O_CREAT, 0644) == -1);
+    CHECK(errno == ENOTSUP);
+    setenv("BEARER_TOKEN", "wrong", 1);
+    CHECK(fdpio_open(purl("/ns/secure/s.txt").c_str(), O_RDONLY) == -1);
+    CHECK(errno == EACCES);
+    setenv("BEARER_TOKEN", "testtoken", 1);
+    CHECK(fdpio_open(purl("/ns/secure/s.txt").c_str(), O_RDONLY) >= 0);
+}
+
+TEST_CASE("fdpio: FDPIO_MIN_READ serves small reads from one request") {
+    setenv("FDPIO_MIN_READ", "65536", 1);
+    int fd = fdpio_open(purl("/ns/big.bin").c_str(), O_RDONLY);
+    unsigned char b[16];
+    int before = 0;
+    { HttpRequest r; r.url = "http://" + fed() + "/stats";
+      auto s = perform(r).body; std::smatch m;
+      std::regex_search(s, m, std::regex("\"origin\": (\\d+)")); before = std::stoi(m[1]); }
+    for (int i = 0; i < 100; ++i) REQUIRE(fdpio_read(fd, b, 16) == 16);
+    { HttpRequest r; r.url = "http://" + fed() + "/stats";
+      auto s = perform(r).body; std::smatch m;
+      std::regex_search(s, m, std::regex("\"origin\": (\\d+)"));
+      CHECK(std::stoi(m[1]) == before + 1); }
+    CHECK(b[15] == ((99 * 16 + 15) * 7 + 3) % 251);
+    fdpio_close(fd);
+    unsetenv("FDPIO_MIN_READ");
+}
