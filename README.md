@@ -1,68 +1,57 @@
 # libfdpio2
 
-Fusion Data Platform I/O library for XRootD access — v2 ABI.
+Fusion Data Platform I/O library: POSIX-style I/O over local paths and Pelican/HTTPS URLs (v3, libcurl).
 
 ## Overview
 
-libfdpio2 provides a C/C++ interface for accessing files through XRootD protocols, specifically designed for the Fusion Data Platform. It supports various XRootD-compatible protocols including Pelican, HTTP, and HTTPS.
+libfdpio2 provides a C/C++ interface for reading files either from local paths (plain POSIX calls) or from URLs. URLs are read over HTTP with libcurl: `pelican://` URLs are resolved through the Pelican director (federation discovery, then an origin lookup), `http(s)://` URLs are fetched directly, and `root(s)://` / `xroot(s)://` URLs are rewritten to `https://host:port/path`. Reads are HTTP range GETs, `fdpio_stat` is a WebDAV PROPFIND (depth 0) and `fdpio_listdir` is PROPFIND depth 1. No XRootD code is involved. The protocol details are recorded in `docs/protocol-notes.md`.
 
-This is the v2 generation of the library, distributed as the `libfdpio2` conda package (sonamed `libfdpio2.so.0`). It coexists with the older `libfdpio` (v1) package — install both if you have consumers spanning both ABIs. Public functions retain the `fdpio_` prefix; the public header installs to `$PREFIX/include/fdpio2/fdpio.h`, so consumers add `-I$PREFIX/include/fdpio2` and keep `#include <fdpio.h>`.
-
-## Features
-
-- Generic XRootD file I/O operations (open, read, seek, close)
-- Support for multiple protocols via `FDPIO_PROTOCOLS` environment variable
-- Authentication token support for secure access
-- Thread-safe operations
-- Simple C API for easy integration
+The library is distributed as the `libfdpio2` conda package (sonamed `libfdpio2.so.0`); the C ABI is unchanged from 2.x. It coexists with the older `libfdpio` (v1) package. Public functions retain the `fdpio_` prefix; the public header installs to `$PREFIX/include/fdpio2/fdpio.h`, so consumers add `-I$PREFIX/include/fdpio2` and keep `#include <fdpio.h>`.
 
 ## API
 
 ### Core Functions
 
-- `fdpio_init()` - Initialize the XRootD subsystem
-- `fdpio_open()` - Open an XRootD URL for reading/writing
+- `fdpio_init()` - Initialize the library
+- `fdpio_open()` - Open a path or URL
 - `fdpio_read()` - Read data from an open file
 - `fdpio_lseek()` - Seek to a position in the file
 - `fdpio_close()` - Close an open file
-- `fdpio_cleanup()` - Cleanup XRootD resources
+- `fdpio_cleanup()` - Release resources
 
 ### Utility Functions
 
-- `fdpio_is_url()` - Check if a URL is XRootD-compatible
-- `fdpio_stat()` - Check if a file exists
+- `fdpio_is_url()` - Check whether a path is a URL this library handles
+- `fdpio_stat()` - Stat a path or URL
+- `fdpio_listdir()` - List a directory (local or URL)
 - `fdpio_set_token()` - Set authentication token
 - `fdpio_error_string()` - Get last error message
 
+## URLs are read-only
+
+Opening a URL for writing, and `fdpio_write` on a URL, fail with `ENOTSUP`. Local paths support writing as usual.
+
 ## Environment Variables
 
-### Required
-- `XRDCP_ALLOW_HTTP` - Must be set to "true" for HTTP-based protocols
-- `XRD_PLUGINCONFDIR` - Directory containing XRootD client plugins
-
-### Optional
-- `FDPIO_PROTOCOLS` - Comma-separated list of supported protocols (default: "pelican,http,https")
+- `BEARER_TOKEN` - bearer token, read from the environment on every request and sent only over `https://`.
+- `BEARER_TOKEN_FILE` - token file used by `fdpio_init` when `BEARER_TOKEN` is unset (default `~/.fdp/token`).
+- `FDPIO_PROTOCOLS` - comma-separated URL schemes treated as URLs (default `pelican,http,https,xroot,xroots,root,roots`).
+- `FDPIO_CA_FILE` - CA bundle for TLS. Falls back to `X509_CERT_FILE`, then `SSL_CERT_FILE`, then libcurl's default.
+- `FDPIO_CONNECT_TIMEOUT` - connect timeout in seconds.
+- `FDPIO_STALL_TIMEOUT` - seconds without transfer progress before a request is abandoned.
+- `FDPIO_RETRIES` - number of retries for transient failures.
+- `FDPIO_MIN_READ` - minimum read size in bytes (default 0: exact range reads). A positive value enables a per-fd read-ahead buffer.
+- `FDPIO_DISCOVERY_SCHEME` - scheme used for federation discovery. For tests only (the fake federation uses `http`).
 
 ### Authentication
-Authentication tokens are resolved in the following order:
 
-1. **`BEARER_TOKEN`** - If set, this token value is used directly
-2. **`BEARER_TOKEN_FILE`** - If `BEARER_TOKEN` is not set, read token from this file path
-3. **`~/.fdp/token`** - Default fallback if `BEARER_TOKEN_FILE` is not set
+Tokens are resolved in the following order:
 
-Example:
-```bash
-# Option 1: Direct token
-export BEARER_TOKEN="your-jwt-token-here"
+1. **`BEARER_TOKEN`** - used directly if set
+2. **`BEARER_TOKEN_FILE`** - read from this path if `BEARER_TOKEN` is not set
+3. **`~/.fdp/token`** - default fallback
 
-# Option 2: Custom token file
-export BEARER_TOKEN_FILE="/path/to/your/token.txt"
-
-# Option 3: Default location (no setup needed)
-# Token will be read from ~/.fdp/token
-```
-
-The token file should contain the bearer token on a single line, with optional trailing newline.
+The token file should contain the bearer token on a single line, with optional trailing newline. The token is never sent to the Pelican director.
 
 ## Building
 
@@ -112,25 +101,13 @@ int main() {
 }
 ```
 
-## Known limitations
+## Fork behaviour
 
-### Not fork-safe
+v3 starts no background threads. Each thread owns one libcurl handle tagged with a fork generation; a `pthread_atfork` child handler bumps the generation, and handles from before the fork are abandoned in the child (never cleaned up, so nothing is sent on the parent's sockets). Open URL file descriptors hold no curl state, so a process may use URLs, `fork()`, and keep using both the inherited descriptors and new URLs in the child. This removes the v2 restriction inherited from XrdCl.
 
-libfdpio2 inherits XrdCl's fork-unsafety. Once a process has opened a URL
-(directly via `fdpio_open` or transitively via libfdpio2's auto-init), it
-must not `fork()` and then attempt URL operations in the child. Concretely:
+## Upgrading from 2.x
 
-- libfdpio2's own `pthread_atfork` child handler resets the lazy-init flag
-  so the child re-runs `fdpio_init()` cleanly. That part is correct.
-- But XrdCl's plugin manager and the xrdcl-pelican-fdp / libcurl backends
-  carry per-process state (resolver thread, connection cache, plugin
-  singletons) that is not fork-safe. The child will hang inside
-  `XrdCl::File::Open` when the inherited state interacts with newly-spawned
-  worker threads.
-
-Use `posix_spawn(3)` or `fork()`-then-`execve(3)` instead of bare `fork()`
-for child workers that need URL access. Local-path operations
-(`fdpio_open` on a regular file) are unaffected.
+`XRD_*` variables are ignored; `xrootd` and `xrdcl-pelican-fdp` are no longer needed. URL writes now return `ENOTSUP`.
 
 ## License
 

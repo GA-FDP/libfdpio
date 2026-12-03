@@ -18,8 +18,10 @@ limitations under the License.
 #define FDPIO_H
 
 /*
- * libfdpio v2.x: POSIX-style I/O over native POSIX (local paths) and
- * XrdCl::File (URL paths). v2 dropped fdpio_pread/pwrite/fstat,
+ * libfdpio v3.x: POSIX-style I/O. Local paths use native POSIX; URLs use
+ * HTTP via libcurl (Pelican director discovery, range reads, WebDAV
+ * stat/listing). URLs are read-only: writes to a URL fail with ENOTSUP.
+ * The C API is unchanged from v2, which dropped fdpio_pread/pwrite/fstat,
  * fdpio_unlink/rename/mkdir/rmdir, and fdpio_opendir/readdir/closedir
  * because no in-tree caller needed them. They can be re-added if a
  * future caller does.
@@ -51,7 +53,7 @@ int         fdpio_stat(const char *path, struct stat *buf);
 /* Directory listing.
  *
  * fdpio_listdir: invoke `cb` once per entry in the directory at `path`
- * (a local path or an XRootD-style URL). `is_dir` is nonzero for
+ * (a local path or a URL). `is_dir` is nonzero for
  * directory entries. `ctx` is passed through to `cb` untouched.
  * Returning nonzero from `cb` stops the iteration early and that value
  * becomes the return value. Returns 0 on success, -1 on error (see
