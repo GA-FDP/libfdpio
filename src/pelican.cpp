@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+
+#include "http.hpp"
 
 namespace fdpio {
 
@@ -81,6 +86,130 @@ std::string direct_https_url(const std::string &url) {
         if (starts_with(url, p)) return "https://" + url.substr(std::string(p).size());
     }
     return "";
+}
+
+
+namespace {
+
+std::mutex g_mu;
+std::map<std::string, std::string> g_director;               // fed host:port -> director URL
+std::map<std::string, std::vector<std::pair<std::string, std::string>>> g_origins;
+                                                             // fed -> [(path prefix, base URL)]
+
+std::string discovery_scheme() {
+    const char *v = std::getenv("FDPIO_DISCOVERY_SCHEME");   // tests only
+    return (v && *v) ? v : "https";
+}
+
+// Minimal extraction of "director_endpoint": "<url>" from the discovery JSON.
+std::string json_string_field(const std::string &json, const std::string &key) {
+    size_t k = json.find("\"" + key + "\"");
+    if (k == std::string::npos) return "";
+    size_t colon = json.find(':', k);
+    size_t q1 = json.find('"', colon + 1);
+    size_t q2 = json.find('"', q1 + 1);
+    if (colon == std::string::npos || q1 == std::string::npos || q2 == std::string::npos) return "";
+    return json.substr(q1 + 1, q2 - q1 - 1);
+}
+
+bool director_for(const std::string &fed, std::string &out, int &err_no, std::string &err) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        auto it = g_director.find(fed);
+        if (it != g_director.end()) { out = it->second; return true; }
+    }
+    HttpRequest r;
+    r.url = discovery_scheme() + "://" + fed + "/.well-known/pelican-configuration";
+    auto resp = perform(r);
+    std::string d = resp.status == 200 ? json_string_field(resp.body, "director_endpoint") : "";
+    if (d.empty()) {
+        err_no = resp.status ? EIO : errno_for(resp);
+        err = "federation discovery failed: " + describe(resp, r.url);
+        return false;
+    }
+    while (!d.empty() && d.back() == '/') d.pop_back();
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_director[fed] = d;
+    out = d;
+    return true;
+}
+
+// Longest cached prefix of `path`, matched at a path-component boundary.
+bool cached_origin(const std::string &fed, const std::string &path, std::string &out) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_origins.find(fed);
+    if (it == g_origins.end()) return false;
+    size_t best = 0;
+    for (const auto &pb : it->second) {
+        const auto &pre = pb.first;
+        bool match = path.compare(0, pre.size(), pre) == 0 &&
+                     (path.size() == pre.size() || path[pre.size()] == '/');
+        if (match && pre.size() >= best) {
+            best = pre.size();
+            out = pb.second + path.substr(pre.size());
+        }
+    }
+    return best > 0;
+}
+
+void remember_origin(const std::string &fed, const LinkEntry &e) {
+    std::string hp, lpath;
+    if (e.depth <= 0 || !split_url(e.link, hp, lpath)) return;
+    // `depth` counts the link path's components below the namespace
+    // (docs/protocol-notes.md); dropping that many from the end leaves the
+    // namespace prefix, e.g. /fdp-d3d.
+    std::string prefix = lpath;
+    while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
+    for (int d = 0; d < e.depth; ++d) {
+        size_t pos = prefix.rfind('/');
+        if (pos == std::string::npos || pos == 0) return;
+        prefix.erase(pos);
+    }
+    std::string scheme = e.link.substr(0, e.link.find("://"));
+    std::string base = scheme + "://" + e.link.substr(scheme.size() + 3, e.link.find('/', scheme.size() + 3) - scheme.size() - 3) + prefix;
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_origins[fed].emplace_back(prefix, base);
+}
+
+}  // namespace
+
+bool resolve(const std::string &url, std::string &out, int &err_no, std::string &err) {
+    std::string direct = direct_https_url(url);
+    if (!direct.empty()) { out = direct; return true; }
+    if (url.rfind("pelican://", 0) != 0) { err_no = EINVAL; err = "unsupported URL: " + url; return false; }
+
+    std::string fed, path;
+    if (!split_url(url, fed, path)) { err_no = EINVAL; err = "invalid URL: " + url; return false; }
+    if (cached_origin(fed, path, out)) return true;
+
+    std::string director;
+    if (!director_for(fed, director, err_no, err)) return false;
+    HttpRequest r;
+    r.method = "HEAD";
+    r.follow_redirects = false;
+    r.url = director + "/api/v1.0/director/origin" + path;
+    auto resp = perform(r);
+    if (resp.status == 405) {   // director without HEAD (see docs/protocol-notes.md)
+        r.method = "GET";
+        resp = perform(r);
+    }
+    std::string loc = resp.header("location");
+    if (resp.status < 300 || resp.status >= 400 || loc.empty()) {
+        err_no = errno_for(resp);
+        if (err_no == EIO && resp.status == 404) err_no = ENOENT;
+        err = "director: " + describe(resp, r.url);
+        return false;
+    }
+    auto links = parse_link_header(resp.header("link"));
+    if (!links.empty()) remember_origin(fed, links.front());
+    out = loc;
+    return true;
+}
+
+void reset_caches() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_director.clear();
+    g_origins.clear();
 }
 
 }  // namespace fdpio
