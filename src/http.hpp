@@ -34,4 +34,9 @@ int errno_for(const HttpResponse &r);           // ENOENT, EACCES, ETIMEDOUT, ..
 std::string describe(const HttpResponse &r, const std::string &url);
 void on_fork_child();                           // invalidates inherited handles
 
+// Whether a bearer token may be sent to `url`: https to any host; plain http
+// only to 127.0.0.1, localhost or ::1 in test mode (FDPIO_DISCOVERY_SCHEME=http,
+// as tests/with_fake_pelican.sh sets). Never to a URL carrying userinfo.
+bool token_allowed(const std::string &url);
+
 }  // namespace fdpio

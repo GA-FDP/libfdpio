@@ -60,6 +60,21 @@ TEST_CASE("http: no redirect following when asked") {
     CHECK_FALSE(resp.header("link").empty());
 }
 
+#include <curl/curl.h>
+
+TEST_CASE("http: only http and https, also on redirects") {
+    setenv("FDPIO_RETRIES", "1", 1);
+    HttpRequest a; a.url = "file:///etc/hostname";
+    auto ra = perform(a);
+    CHECK(ra.status == 0);
+    CHECK(ra.curl_code == CURLE_UNSUPPORTED_PROTOCOL);
+    HttpRequest b; b.url = origin("/redirect-ftp");
+    auto rb = perform(b);
+    CHECK(rb.status == 0);
+    CHECK(rb.curl_code == CURLE_UNSUPPORTED_PROTOCOL);
+    unsetenv("FDPIO_RETRIES");
+}
+
 #include "pelican.hpp"
 #include <regex>
 

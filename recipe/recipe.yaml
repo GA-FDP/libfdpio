@@ -28,7 +28,7 @@ requirements:
     - make
     - pkg-config
   host:
-    - libcurl
+    - libcurl >=7.85   # CURLOPT_PROTOCOLS_STR
     - tinyxml2
     - doctest
   run:

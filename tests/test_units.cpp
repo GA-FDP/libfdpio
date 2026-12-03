@@ -171,3 +171,36 @@ TEST_CASE("parse_multistatus: real depth-1 json-index listing") {
     // children are distinguishable from the self entry by path
     CHECK(href_path(v[1].href) != href_path(v[0].href));
 }
+
+#include <cstdlib>
+#include "http.hpp"
+
+TEST_CASE("token_allowed: https anywhere; plain http only to loopback in test mode") {
+    unsetenv("FDPIO_DISCOVERY_SCHEME");
+    CHECK(token_allowed("https://origin.example:8443/x"));
+    CHECK_FALSE(token_allowed("http://127.0.0.1:8000/x"));
+    CHECK_FALSE(token_allowed("http://localhost/x"));
+    CHECK_FALSE(token_allowed("http://[::1]/x"));
+    CHECK_FALSE(token_allowed("http://evil.example/x"));
+    setenv("FDPIO_DISCOVERY_SCHEME", "http", 1);
+    CHECK(token_allowed("http://127.0.0.1:8000/x"));
+    CHECK(token_allowed("http://localhost/x"));
+    CHECK(token_allowed("http://[::1]:8000/x"));
+    CHECK_FALSE(token_allowed("http://127.0.0.1.evil.example/x"));
+    CHECK_FALSE(token_allowed("http://localhost.evil.example/x"));
+    CHECK_FALSE(token_allowed("http://evil.example/x"));
+    CHECK_FALSE(token_allowed("ftp://127.0.0.1/x"));
+    CHECK_FALSE(token_allowed("not a url"));
+    unsetenv("FDPIO_DISCOVERY_SCHEME");
+}
+
+TEST_CASE("token_allowed: a URL with userinfo never gets the token") {
+    setenv("FDPIO_DISCOVERY_SCHEME", "http", 1);
+    CHECK_FALSE(token_allowed("http://localhost:80@evil.example/x"));
+    CHECK_FALSE(token_allowed("http://127.0.0.1@evil.example/x"));
+    CHECK_FALSE(token_allowed("http://u:p@127.0.0.1/x"));
+    CHECK_FALSE(token_allowed("https://user@origin.example/x"));
+    CHECK_FALSE(token_allowed("https://user:pw@origin.example/x"));
+    CHECK_FALSE(token_allowed("https://:pw@origin.example/x"));
+    unsetenv("FDPIO_DISCOVERY_SCHEME");
+}
