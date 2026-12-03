@@ -153,6 +153,8 @@ bool cached_origin(const std::string &fed, const std::string &path, std::string 
     return best > 0;
 }
 
+}  // namespace
+
 void remember_origin(const std::string &fed, const LinkEntry &e) {
     std::string hp, lpath;
     if (e.depth <= 0 || !split_url(e.link, hp, lpath)) return;
@@ -169,10 +171,31 @@ void remember_origin(const std::string &fed, const LinkEntry &e) {
     std::string scheme = e.link.substr(0, e.link.find("://"));
     std::string base = scheme + "://" + e.link.substr(scheme.size() + 3, e.link.find('/', scheme.size() + 3) - scheme.size() - 3) + prefix;
     std::lock_guard<std::mutex> lk(g_mu);
-    g_origins[fed].emplace_back(prefix, base);
+    auto &entries = g_origins[fed];
+    for (auto &pb : entries) {
+        if (pb.first == prefix) { pb.second = base; return; }   // one entry per prefix
+    }
+    entries.emplace_back(prefix, base);
 }
 
-}  // namespace
+void forget_origin(const std::string &url) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (auto &f : g_origins) {
+        auto &v = f.second;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<std::string, std::string> &pb) {
+                    const std::string &b = pb.second;
+                    return url.compare(0, b.size(), b) == 0 &&
+                           (url.size() == b.size() || url[b.size()] == '/' || url[b.size()] == '?');
+                }), v.end());
+    }
+}
+
+size_t origin_cache_size() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    size_t n = 0;
+    for (const auto &f : g_origins) n += f.second.size();
+    return n;
+}
 
 bool resolve(const std::string &url, std::string &out, int &err_no, std::string &err) {
     std::string direct = direct_https_url(url);

@@ -26,6 +26,14 @@ bool split_url(const std::string &url, std::string &hostport, std::string &path)
 bool resolve(const std::string &url, std::string &out, int &err_no, std::string &err);
 
 void reset_caches();   // tests only
+size_t origin_cache_size();   // tests only
+
+// Cache the namespace prefix -> origin base implied by a director Link entry.
+void remember_origin(const std::string &fed, const LinkEntry &e);
+
+// Drop every cached origin whose base URL `url` (a resolved http(s) URL)
+// lies under, so the next resolve asks the director again.
+void forget_origin(const std::string &url);
 
 // pthread_atfork hooks for the cache mutex, called from fdpio.cpp's handlers
 // in its fixed lock order: prepare locks, parent and child unlock.

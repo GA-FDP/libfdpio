@@ -93,6 +93,9 @@ void set_error_errno() {
 
 void set_error_http(const fdpio::HttpResponse &r, const std::string &url) {
     set_error(fdpio::describe(r, url).c_str());
+    // No response at all: the origin may be gone. Forget any cached origin
+    // behind this URL so the next resolve asks the director again.
+    if (r.status == 0) fdpio::forget_origin(url);
 }
 
 size_t min_read() {

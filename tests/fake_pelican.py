@@ -97,6 +97,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/director/api/v1.0/director/origin/"):
             _bump("director")
             target = path[len("/director/api/v1.0/director/origin"):]
+            if target.startswith("/deadns"):    # an origin that is down
+                loc = "http://127.0.0.1:1" + urllib.parse.quote(target)
+                depth = len([c for c in target[len("/deadns"):].split("/") if c])
+                link = f'<{loc}>; rel="duplicate"; pri=1; depth={depth}'
+                return self._send(307, b"", {"Location": loc, "Link": link})
             if not target.startswith("/ns"):
                 return self._send(404, b"no namespace")
             loc = self._base() + urllib.parse.quote(target)
