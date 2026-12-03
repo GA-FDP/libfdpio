@@ -175,7 +175,7 @@ HttpResponse perform_once(const HttpRequest &req) {
     struct curl_slist *hdrs = nullptr;
     std::string auth;
     const char *tok = std::getenv("BEARER_TOKEN");
-    if (tok && *tok && token_allowed(req.url)) {
+    if (req.send_token && tok && *tok && token_allowed(req.url)) {
         auth = std::string("Authorization: Bearer ") + tok;
         hdrs = curl_slist_append(hdrs, auth.c_str());
     }
@@ -236,7 +236,8 @@ int errno_for(const HttpResponse &r) {
     }
 }
 
-std::string describe(const HttpResponse &r, const std::string &url) {
+std::string describe(const HttpResponse &r, const std::string &full_url) {
+    std::string url = full_url.substr(0, full_url.find('?'));   // a query may carry authz=<token>
     if (r.status == 0) return "transport error: " + r.error + " (" + url + ")";
     return "HTTP " + std::to_string(r.status) + " (" + url + ")";
 }

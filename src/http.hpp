@@ -16,6 +16,7 @@ struct HttpRequest {
     char *sink = nullptr;                // if set, the body is copied here...
     size_t sink_cap = 0;                 // ...up to this many bytes
     std::string body;                    // request body (PROPFIND)
+    bool send_token = true;              // false for the director: it echoes the token into Location
 };
 
 struct HttpResponse {

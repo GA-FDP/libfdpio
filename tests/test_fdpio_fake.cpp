@@ -84,6 +84,14 @@ TEST_CASE("resolve: pelican URL goes to the origin, then hits the cache") {
     CHECK(director_hits() == before + 1);   // second path served from the Link prefix
 }
 
+TEST_CASE("resolve: the token never reaches the director or the resolved URL") {
+    reset_caches();
+    std::string out, err; int e = 0;
+    REQUIRE(resolve("pelican://" + fed() + "/ns/small.txt", out, e, err));
+    CHECK(out == "http://" + fed() + "/ns/small.txt");
+    CHECK(out.find("authz") == std::string::npos);
+}
+
 TEST_CASE("resolve: unknown namespace is ENOENT") {
     reset_caches();
     std::string out, err; int e = 0;
