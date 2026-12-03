@@ -27,4 +27,10 @@ bool resolve(const std::string &url, std::string &out, int &err_no, std::string 
 
 void reset_caches();   // tests only
 
+// pthread_atfork hooks for the cache mutex, called from fdpio.cpp's handlers
+// in its fixed lock order: prepare locks, parent and child unlock.
+void fork_prepare();
+void fork_parent();
+void fork_child();
+
 }  // namespace fdpio

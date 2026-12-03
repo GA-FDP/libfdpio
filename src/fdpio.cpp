@@ -125,7 +125,27 @@ std::atomic_bool g_initialized{false};
 std::mutex      g_init_mutex;
 std::once_flag  g_atfork_once;
 
+// fork() with libfdpio's mutexes held by other threads would leave them locked
+// for good in the child. prepare takes every one, in this fixed order (init,
+// fd table, origin cache), so none is mid-update at the fork; parent and child
+// release them. No libfdpio code calls fork() or a user callback while holding
+// any of them, so prepare cannot self-deadlock.
+void atfork_prepare() {
+    g_init_mutex.lock();
+    g_table_mu.lock();
+    fdpio::fork_prepare();
+}
+
+void atfork_parent() {
+    fdpio::fork_parent();
+    g_table_mu.unlock();
+    g_init_mutex.unlock();
+}
+
 void atfork_child() {
+    fdpio::fork_child();
+    g_table_mu.unlock();
+    g_init_mutex.unlock();
     // After fork, the parent's transport state is unusable
     // in the child. Reset so the next URL op re-initializes locally.
     g_initialized.store(false, std::memory_order_relaxed);
@@ -140,7 +160,7 @@ int ensure_initialized() {
     if (fdpio_init() != 0) return -1;        // fdpio_init() populates g_errbuf
 
     std::call_once(g_atfork_once, [] {
-        pthread_atfork(nullptr, nullptr, atfork_child);
+        pthread_atfork(atfork_prepare, atfork_parent, atfork_child);
     });
     g_initialized.store(true, std::memory_order_release);
     return 0;
