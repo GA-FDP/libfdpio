@@ -81,6 +81,11 @@ class Handler(BaseHTTPRequestHandler):
             # object URL, depth counts its path components below the namespace.
             depth = len([c for c in target[len("/ns"):].split("/") if c])
             link = f'<{loc}>; rel="duplicate"; pri=1; depth={depth}'
+            # The real director copies a bearer token it is sent into Location
+            # as ?authz= (docs/protocol-notes.md).
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Bearer "):
+                loc += "?authz=" + urllib.parse.quote(auth[len("Bearer "):])
             return self._send(307, b"", {"Location": loc, "Link": link})
         if path.startswith("/ns"):
             _bump("origin")

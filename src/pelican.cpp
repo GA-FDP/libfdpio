@@ -119,6 +119,7 @@ bool director_for(const std::string &fed, std::string &out, int &err_no, std::st
         if (it != g_director.end()) { out = it->second; return true; }
     }
     HttpRequest r;
+    r.send_token = false;
     r.url = discovery_scheme() + "://" + fed + "/.well-known/pelican-configuration";
     auto resp = perform(r);
     std::string d = resp.status == 200 ? json_string_field(resp.body, "director_endpoint") : "";
@@ -185,6 +186,7 @@ bool resolve(const std::string &url, std::string &out, int &err_no, std::string 
     std::string director;
     if (!director_for(fed, director, err_no, err)) return false;
     HttpRequest r;
+    r.send_token = false;
     r.method = "HEAD";
     r.follow_redirects = false;
     r.url = director + "/api/v1.0/director/origin" + path;
@@ -194,6 +196,7 @@ bool resolve(const std::string &url, std::string &out, int &err_no, std::string 
         resp = perform(r);
     }
     std::string loc = resp.header("location");
+    loc = loc.substr(0, loc.find('?'));   // never keep an authz= query
     if (resp.status < 300 || resp.status >= 400 || loc.empty()) {
         err_no = errno_for(resp);
         if (err_no == EIO && resp.status == 404) err_no = ENOENT;
