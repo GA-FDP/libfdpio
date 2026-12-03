@@ -53,8 +53,12 @@ tests:
       files:
         - lib/pkgconfig/fdpio2.pc
   - script:
+      # A secret reaches the test as an environment variable but, unlike an
+      # env entry, is never rendered into the package (info/recipe, info/tests).
+      # Unset on forks and offline builds; the live tests then self-skip.
+      secrets:
+        - BEARER_TOKEN
       env:
-        BEARER_TOKEN: ${{ env.get("BEARER_TOKEN", default="") }}
         XRD_PLUGINCONFDIR: $PREFIX/etc/xrootd/client.plugins.d
         XRDCP_ALLOW_HTTP: "true"
         XRD_CURLNUMTHREADS: "1"
