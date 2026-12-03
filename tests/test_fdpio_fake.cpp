@@ -186,3 +186,31 @@ TEST_CASE("fdpio_stat: file and directory") {
     CHECK(fdpio_stat(purl("/ns/missing").c_str(), &st) == -1);
     CHECK(errno == ENOENT);
 }
+
+#include <set>
+
+static int collect(const char *name, int is_dir, void *ctx) {
+    static_cast<std::set<std::pair<std::string, int>> *>(ctx)->insert({name, is_dir});
+    return 0;
+}
+
+TEST_CASE("fdpio_listdir: entries, decoded names, no self entry") {
+    std::set<std::pair<std::string, int>> got;
+    REQUIRE(fdpio_listdir(purl("/ns/dir/").c_str(), collect, &got) == 0);
+    std::set<std::pair<std::string, int>> want = {
+        {"a.bin", 0}, {"b.bin", 0}, {"odd:name.bin", 0}, {"sub", 1}};
+    CHECK(got == want);
+    got.clear();
+    REQUIRE(fdpio_listdir(purl("/ns/dir").c_str(), collect, &got) == 0);   // no trailing slash
+    CHECK(got == want);
+}
+
+TEST_CASE("fdpio_listdir: early stop and errors") {
+    int calls = 0;
+    auto stop = [](const char *, int, void *c) -> int { return ++*static_cast<int *>(c) == 2 ? 7 : 0; };
+    CHECK(fdpio_listdir(purl("/ns/dir/").c_str(), stop, &calls) == 7);
+    CHECK(calls == 2);
+    std::set<std::pair<std::string, int>> got;
+    CHECK(fdpio_listdir(purl("/ns/missing/").c_str(), collect, &got) == -1);
+    CHECK(errno == ENOENT);
+}

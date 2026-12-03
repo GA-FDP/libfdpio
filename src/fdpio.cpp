@@ -95,12 +95,6 @@ void set_error_http(const fdpio::HttpResponse &r, const std::string &url) {
     set_error(fdpio::describe(r, url).c_str());
 }
 
-int stub_url() {
-    errno = ENOSYS;
-    set_error("v3: not yet");
-    return -1;
-}
-
 size_t min_read() {
     const char *v = std::getenv("FDPIO_MIN_READ");
     return v && *v ? static_cast<size_t>(std::strtoull(v, nullptr, 10)) : 0;
@@ -473,7 +467,32 @@ int fdpio_listdir(const char *path,
         return rc;
     }
 
-    return stub_url();
+    std::string https; int e = 0; std::string err;
+    if (!fdpio::resolve(path, https, e, err)) { errno = e; set_error(err.c_str()); return -1; }
+    if (https.back() != '/') https += '/';
+    fdpio::HttpRequest r;
+    r.method = "PROPFIND"; r.url = https;
+    r.headers = {"Depth: 1", "Content-Type: application/xml"};
+    r.body = fdpio::kPropfindBody;
+    auto resp = fdpio::perform(r);
+    std::vector<fdpio::DavEntry> ents;
+    if (resp.status != 207 || !fdpio::parse_multistatus(resp.body, ents)) {
+        if (resp.status == 207) { errno = EIO; set_error("fdpio_listdir: bad PROPFIND reply"); }
+        else { set_error_http(resp, https); errno = fdpio::errno_for(resp); }
+        return -1;
+    }
+    // The depth-1 reply includes the directory itself; compare decoded paths
+    // without trailing slash (the director may have dropped it).
+    std::string self = fdpio::href_path(https);
+    int rc = 0;
+    for (const auto &ent : ents) {
+        if (fdpio::href_path(ent.href) == self) continue;
+        std::string name = fdpio::last_segment(ent.href);
+        if (name.empty()) continue;
+        rc = cb(name.c_str(), ent.is_dir ? 1 : 0, ctx);
+        if (rc != 0) break;
+    }
+    return rc;
 }
 
 }  // extern "C"
