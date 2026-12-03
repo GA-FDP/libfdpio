@@ -28,12 +28,10 @@ you may not use this file except in compliance with the License.
 namespace {
 const char *test_url() {
     return "pelican://osg-htc.org:443/fdp-d3d/archives/index/json/"
-           "json_indexes_2026-01-13_12:22:11/1659/165920.json";
+           "json_indexes_2026-06-23_15:20:51/2000/200000.json";
 }
 
 const char *skip_reason() {
-    if (!std::getenv("XRD_PLUGINCONFDIR"))
-        return "XRD_PLUGINCONFDIR not set (xrdcl-pelican-fdp plugin won't load)";
     const char *tok = std::getenv("BEARER_TOKEN");
     if (tok && *tok) return nullptr;
     if (std::getenv("BEARER_TOKEN_FILE")) return nullptr;
