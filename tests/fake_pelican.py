@@ -69,6 +69,8 @@ class Handler(BaseHTTPRequestHandler):
             _bump("discovery")
             body = json.dumps({"director_endpoint": self._base() + "/director"}).encode()
             return self._send(200, body, {"Content-Type": "application/json"})
+        if path == "/redirect-ftp":
+            return self._send(302, b"", {"Location": "ftp://127.0.0.1:1/x"})
         if path == "/stats":
             return self._send(200, json.dumps(STATS).encode())
         if path.startswith("/director/api/v1.0/director/origin/"):

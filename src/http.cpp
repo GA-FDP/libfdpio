@@ -59,18 +59,6 @@ const char *ca_file() {
     return nullptr;
 }
 
-bool loopback_prefix(const std::string &url, const char *pre) {
-    size_t n = std::strlen(pre);
-    return url.rfind(pre, 0) == 0 && (url.size() == n || url[n] == ':' || url[n] == '/');
-}
-
-// https always; plaintext only to a loopback host (the test fixture). A real
-// plaintext host never sees the token.
-bool token_allowed(const std::string &url) {
-    return url.rfind("https://", 0) == 0 || loopback_prefix(url, "http://127.0.0.1") ||
-           loopback_prefix(url, "http://localhost");
-}
-
 std::string lower(std::string s) {
     for (auto &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -148,6 +136,9 @@ HttpResponse perform_once(const HttpRequest &req) {
     Ctx ctx{&resp, h, req.sink, req.sink_cap, req.range_first};
 
     curl_easy_setopt(h, CURLOPT_URL, req.url.c_str());
+    // No file://, ftp:// and the like, neither asked for nor via a redirect.
+    curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_USERAGENT, "libfdpio/3");
     curl_easy_setopt(h, CURLOPT_ERRORBUFFER, errbuf);
@@ -200,6 +191,43 @@ HttpResponse perform_once(const HttpRequest &req) {
 }
 
 }  // namespace
+
+namespace {
+// Test mode: tests/with_fake_pelican.sh serves plain http on 127.0.0.1 and sets
+// FDPIO_DISCOVERY_SCHEME=http. Only then may a plaintext loopback host see the token.
+bool test_mode() {
+    const char *v = std::getenv("FDPIO_DISCOVERY_SCHEME");
+    return v && std::strcmp(v, "http") == 0;
+}
+
+bool url_part(CURLU *u, CURLUPart part, std::string &out) {
+    char *s = nullptr;
+    if (curl_url_get(u, part, &s, 0) != CURLUE_OK || !s) return false;
+    out = s;
+    curl_free(s);
+    return true;
+}
+}  // namespace
+
+bool token_allowed(const std::string &url) {
+    CURLU *u = curl_url();
+    if (!u) return false;
+    bool ok = false;
+    std::string scheme, host, ignored;
+    if (curl_url_set(u, CURLUPART_URL, url.c_str(), 0) == CURLUE_OK &&
+        // Userinfo is how "http://localhost:80@evil.example/" fools a prefix check.
+        !url_part(u, CURLUPART_USER, ignored) && !url_part(u, CURLUPART_PASSWORD, ignored) &&
+        !url_part(u, CURLUPART_OPTIONS, ignored) &&
+        url_part(u, CURLUPART_SCHEME, scheme) && url_part(u, CURLUPART_HOST, host)) {
+        if (scheme == "https") {
+            ok = true;
+        } else if (scheme == "http" && test_mode()) {
+            ok = host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1";
+        }
+    }
+    curl_url_cleanup(u);
+    return ok;
+}
 
 std::string HttpResponse::header(const std::string &lower_name) const {
     auto it = headers.find(lower_name);
