@@ -4,7 +4,7 @@ context:
   build_hash: ${{ env.get("GIT_DESCRIBE_HASH", default="unknown") }}
 
 package:
-  name: libfdpio2
+  name: libfdpio
   version: ${{ version }}
 
 source:
@@ -34,23 +34,27 @@ requirements:
   run:
     # libcurl and tinyxml2 come from their run_exports.
     - ca-certificates
+  run_constraints:
+    # ptdata 1.3-1.4 depend on legacy libfdpio (>=1.1.3 / >=1.3.0, no upper bound)
+    # and link libfdpio.so.1; this package ships libfdpio.so.3.
+    - ptdata >=2
   run_exports:
     weak:
-      - libfdpio2 >=3.0.0,<4.0.0a0
+      - libfdpio >=3.0.0,<4.0.0a0
 
 tests:
   - package_contents:
       lib:
-        - fdpio2
+        - fdpio
       include:
-        - fdpio2/fdpio.h
+        - fdpio/fdpio.h
       files:
-        - lib/pkgconfig/fdpio2.pc
+        - lib/pkgconfig/fdpio.pc
   - script:
       # Hermetic: the fake federation, no token, no network. This is the
       # test the conda-forge feedstock runs.
-      - $PREFIX/share/fdpio2/tests/with_fake_pelican.sh python test_fdpio_fake
-      - $PREFIX/share/fdpio2/tests/with_fake_pelican.sh python test_fdpio_fork
+      - $PREFIX/share/fdpio/tests/with_fake_pelican.sh python test_fdpio_fake
+      - $PREFIX/share/fdpio/tests/with_fake_pelican.sh python test_fdpio_fork
       - test_units
     requirements:
       run:
