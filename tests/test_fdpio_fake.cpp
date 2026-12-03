@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include "http.hpp"
 
@@ -75,8 +76,78 @@ TEST_CASE("http: only http and https, also on redirects") {
     unsetenv("FDPIO_RETRIES");
 }
 
-#include "pelican.hpp"
+#include <chrono>
+#include <thread>
 #include <regex>
+
+static long stat_of(const char *key) {
+    HttpRequest r; r.url = "http://" + fed() + "/stats";
+    auto s = perform(r).body;
+    std::smatch m;
+    std::regex_search(s, m, std::regex(std::string("\"") + key + "\": (\\d+)"));
+    return std::stol(m[1]);
+}
+
+TEST_CASE("http: a server ignoring Range is cut off once the sink is full") {
+    for (long long first : {0LL, 1000LL}) {
+        long done = stat_of("norange_done");
+        unsigned char buf[10];
+        HttpRequest r; r.url = origin("/norange.bin");
+        r.range_first = first; r.range_last = first + 9;
+        r.sink = reinterpret_cast<char *>(buf); r.sink_cap = sizeof buf;
+        auto resp = perform(r);
+        CHECK(resp.status == 200);
+        CHECK(resp.curl_code == 0);
+        REQUIRE(resp.sink_len == 10);
+        bool ok = true;
+        for (int i = 0; i < 10; ++i) ok &= buf[i] == ((first + i) * 7 + 3) % 251;
+        CHECK(ok);
+        for (int i = 0; i < 100 && stat_of("norange_done") == done; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        REQUIRE(stat_of("norange_done") == done + 1);
+        CHECK(stat_of("norange_sent") < 64L * 1024 * 1024);   // of ~256 MiB
+    }
+}
+
+TEST_CASE("http: an error body never reaches the caller's sink") {
+    char buf[64];
+    std::memset(buf, 'X', sizeof buf);
+    HttpRequest r; r.url = origin("/html404");
+    r.range_first = 0; r.range_last = sizeof buf - 1;
+    r.sink = buf; r.sink_cap = sizeof buf;
+    auto resp = perform(r);
+    CHECK(resp.status == 404);
+    CHECK(errno_for(resp) == ENOENT);
+    CHECK(resp.sink_len == 0);
+    CHECK(std::string(buf, sizeof buf) == std::string(sizeof buf, 'X'));
+    CHECK_FALSE(resp.body.empty());              // kept for diagnostics...
+    CHECK(resp.body.size() <= 4096);             // ...but only the start of it
+    CHECK(resp.body.rfind("<html>", 0) == 0);
+}
+
+TEST_CASE("http: 429/502/503/504 are retried, other 4xx are not") {
+    setenv("FDPIO_RETRIES", "2", 1);
+    for (const char *code : {"429", "502", "503", "504"}) {
+        HttpRequest r; r.url = origin(std::string("/flaky/") + code + "/retry");
+        auto resp = perform(r);
+        CHECK_MESSAGE(resp.status == 200, code);
+        CHECK(resp.body == "ok");
+    }
+    for (const char *code : {"400", "404", "409"}) {
+        HttpRequest r; r.url = origin(std::string("/flaky/") + code + "/once");
+        CHECK_MESSAGE(perform(r).status == std::stol(code), code);
+    }
+    unsetenv("FDPIO_RETRIES");
+}
+
+TEST_CASE("http: surrounding whitespace in BEARER_TOKEN is ignored") {
+    setenv("BEARER_TOKEN", "  testtoken\r\n", 1);
+    HttpRequest r; r.method = "HEAD"; r.url = origin("/ns/secure/s.txt");
+    CHECK(perform(r).status == 200);
+    setenv("BEARER_TOKEN", "testtoken", 1);
+}
+
+#include "pelican.hpp"
 
 static int director_hits() {
     HttpRequest r; r.url = "http://" + fed() + "/stats";

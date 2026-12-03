@@ -6,6 +6,11 @@ Namespace /ns is served from a temp directory:
   /ns/big.bin           3 MiB, byte i = (i * 7 + 3) % 251
   /ns/dir/a.bin, /ns/dir/b.bin, /ns/dir/sub/ , /ns/dir/odd:name.bin
   /ns/secure/s.txt      needs "Authorization: Bearer testtoken"
+Test endpoints outside the namespace:
+  /norange.bin          ~256 MiB, ignores Range (always 200); counts bytes sent
+  /html404              404 with a ~10 KB HTML body
+  /flaky/<code>/<id>    <code> on the first request for <id>, then 200 b"ok"
+  /redirect-ftp         302 to an ftp:// URL
 Prints the port on stdout, then serves until killed.
 """
 import email.utils
@@ -18,7 +23,11 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = tempfile.mkdtemp(prefix="fake_pelican_")
-STATS = {"director": 0, "discovery": 0, "origin": 0}
+STATS = {"director": 0, "discovery": 0, "origin": 0, "norange_sent": 0, "norange_done": 0}
+FLAKY = set()
+# Period 251 like big.bin, so byte i of /norange.bin is (i * 7 + 3) % 251.
+NORANGE_CHUNK = bytes((i * 7 + 3) % 251 for i in range(251 * 256))
+NORANGE_CHUNKS = 4096
 LOCK = threading.Lock()
 
 
@@ -69,6 +78,18 @@ class Handler(BaseHTTPRequestHandler):
             _bump("discovery")
             body = json.dumps({"director_endpoint": self._base() + "/director"}).encode()
             return self._send(200, body, {"Content-Type": "application/json"})
+        if path == "/norange.bin":
+            return self._norange()
+        if path == "/html404":
+            body = b"<html><body>" + b"<p>not found</p>" * 640 + b"</body></html>"
+            return self._send(404, body, {"Content-Type": "text/html"})
+        if path.startswith("/flaky/"):
+            _, _, code, key = path.split("/", 3)
+            key = code + "/" + key
+            with LOCK:
+                first = key not in FLAKY
+                FLAKY.add(key)
+            return self._send(int(code), b"flaky") if first else self._send(200, b"ok")
         if path == "/redirect-ftp":
             return self._send(302, b"", {"Location": "ftp://127.0.0.1:1/x"})
         if path == "/stats":
@@ -119,6 +140,24 @@ class Handler(BaseHTTPRequestHandler):
             hdrs["Content-Range"] = f"bytes {first}-{last}/{size}"
             return self._send(206, data[first:last + 1], hdrs)
         return self._send(200, data, hdrs)
+
+    def _norange(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(NORANGE_CHUNK) * NORANGE_CHUNKS))
+        self.end_headers()
+        sent = 0
+        try:
+            if self.command != "HEAD":
+                for _ in range(NORANGE_CHUNKS):
+                    self.wfile.write(NORANGE_CHUNK)
+                    sent += len(NORANGE_CHUNK)
+                self.wfile.flush()
+        except OSError:
+            self.close_connection = True
+        finally:
+            with LOCK:
+                STATS["norange_sent"] = sent
+                STATS["norange_done"] += 1
 
     def _propfind(self, path, fs):
         depth = self.headers.get("Depth", "1")

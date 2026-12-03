@@ -22,6 +22,13 @@ std::once_flag g_global_once;
 struct ThreadHandle {
     CURL *h = nullptr;
     unsigned gen = 0;
+    // Runs at thread exit (and for the main thread in exit(), before atexit
+    // handlers). Only a handle made in this process is cleaned up: one
+    // inherited across fork() shares the parent's sockets. The library never
+    // calls curl_global_cleanup, so this cannot run after it.
+    ~ThreadHandle() {
+        if (h && gen == g_generation.load(std::memory_order_acquire)) curl_easy_cleanup(h);
+    }
 };
 thread_local ThreadHandle t_handle;
 
@@ -71,13 +78,17 @@ std::string trim(const std::string &s) {
     return s.substr(a, b - a);
 }
 
+constexpr size_t kErrorBodyMax = 4096;   // bytes of a non-2xx body kept for diagnostics
+
 struct Ctx {
     HttpResponse *resp;
     CURL *h;
     char *sink;
     size_t cap;
     long long range_first;
-    long long skip = -1;   // bytes to drop if the server ignored Range
+    long code = -1;          // status of the response being received; -1 = not yet known
+    long long skip = 0;      // bytes to drop if the server ignored Range
+    bool cut_short = false;  // we stopped the transfer on purpose (see on_body)
 };
 
 size_t on_header(char *p, size_t sz, size_t n, void *u) {
@@ -86,6 +97,7 @@ size_t on_header(char *p, size_t sz, size_t n, void *u) {
     std::string line(p, len);
     if (line.rfind("HTTP/", 0) == 0) {
         c->resp->headers.clear();   // keep only the final response's headers
+        c->code = -1;
         return len;
     }
     size_t colon = line.find(':');
@@ -94,17 +106,26 @@ size_t on_header(char *p, size_t sz, size_t n, void *u) {
     return len;
 }
 
+// Returning less than len makes curl stop with CURLE_WRITE_ERROR; perform_once
+// turns that back into success when cut_short says it was deliberate.
 size_t on_body(char *p, size_t sz, size_t n, void *u) {
     auto *c = static_cast<Ctx *>(u);
     size_t len = sz * n;
+    if (c->code < 0) {
+        curl_easy_getinfo(c->h, CURLINFO_RESPONSE_CODE, &c->code);
+        c->skip = (c->code == 200 && c->range_first > 0) ? c->range_first : 0;
+    }
+    if (c->code < 200 || c->code >= 300) {
+        // An error page: keep its start in body, never in the caller's sink.
+        std::string &b = c->resp->body;
+        size_t room = kErrorBodyMax - std::min(kErrorBodyMax, b.size());
+        b.append(p, std::min(len, room));
+        if (len > room) { c->cut_short = true; return 0; }
+        return len;
+    }
     if (!c->sink) {
         c->resp->body.append(p, len);
         return len;
-    }
-    if (c->skip < 0) {
-        long code = 0;
-        curl_easy_getinfo(c->h, CURLINFO_RESPONSE_CODE, &code);
-        c->skip = (code == 200 && c->range_first > 0) ? c->range_first : 0;
     }
     size_t off = 0;
     if (c->skip > 0) {
@@ -116,6 +137,12 @@ size_t on_body(char *p, size_t sz, size_t n, void *u) {
     size_t k = std::min(len - off, room);
     std::memcpy(c->sink + c->resp->sink_len, p + off, k);
     c->resp->sink_len += k;
+    if (len - off > room) {
+        // Sink full and more is coming: a server that ignored Range is sending
+        // the whole file. Stop rather than stream it to the end.
+        c->cut_short = true;
+        return 0;
+    }
     return len;
 }
 
@@ -123,10 +150,12 @@ bool transient(const HttpResponse &r) {
     switch (r.curl_code) {
         case CURLE_COULDNT_CONNECT: case CURLE_OPERATION_TIMEDOUT: case CURLE_RECV_ERROR:
         case CURLE_SEND_ERROR: case CURLE_GOT_NOTHING: case CURLE_PARTIAL_FILE:
+        case CURLE_SSL_CONNECT_ERROR: case CURLE_HTTP2: case CURLE_HTTP2_STREAM:
             return true;
         default: break;
     }
-    return r.status == 502 || r.status == 503 || r.status == 504;
+    // Other 4xx are the request's fault and would fail again.
+    return r.status == 429 || r.status == 502 || r.status == 503 || r.status == 504;
 }
 
 HttpResponse perform_once(const HttpRequest &req) {
@@ -165,9 +194,10 @@ HttpResponse perform_once(const HttpRequest &req) {
 
     struct curl_slist *hdrs = nullptr;
     std::string auth;
-    const char *tok = std::getenv("BEARER_TOKEN");
-    if (req.send_token && tok && *tok && token_allowed(req.url)) {
-        auth = std::string("Authorization: Bearer ") + tok;
+    const char *tok_env = std::getenv("BEARER_TOKEN");
+    std::string tok = tok_env ? trim(tok_env) : std::string();
+    if (req.send_token && !tok.empty() && token_allowed(req.url)) {
+        auth = "Authorization: Bearer " + tok;
         hdrs = curl_slist_append(hdrs, auth.c_str());
     }
     for (const auto &line : req.headers) hdrs = curl_slist_append(hdrs, line.c_str());
@@ -181,6 +211,7 @@ HttpResponse perform_once(const HttpRequest &req) {
     CURLcode rc = curl_easy_perform(h);
     curl_easy_setopt(h, CURLOPT_HTTPHEADER, nullptr);
     curl_slist_free_all(hdrs);
+    if (rc == CURLE_WRITE_ERROR && ctx.cut_short) rc = CURLE_OK;
     resp.curl_code = rc;
     if (rc == CURLE_OK) {
         curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &resp.status);
