@@ -41,3 +41,38 @@ TEST_CASE("URL I/O works in children forked after the parent used it") {
         CHECK(read_small(-1));                      // parent unaffected
     }
 }
+
+#include <atomic>
+#include <thread>
+#include "pelican.hpp"
+
+// Other threads hold libfdpio's locks at the moment of fork(). Without
+// prepare/parent handlers the child inherits a locked mutex whose owner does
+// not exist in it, and its first URL operation hangs.
+TEST_CASE("fork while other threads hold the fd-table and origin-cache locks") {
+    REQUIRE(read_small(-1));                       // origin cached, library initialized
+    std::atomic<bool> stop{false};
+    std::thread table([&] {                         // g_table_mu
+        while (!stop.load(std::memory_order_relaxed)) fdpio_close((1 << 20) + 999999);
+    });
+    std::thread cache([&] {                         // pelican's g_mu
+        std::string out, err; int e = 0;
+        while (!stop.load(std::memory_order_relaxed)) fdpio::resolve(purl("/ns/small.txt"), out, e, err);
+    });
+    int hung = 0;
+    for (int i = 0; i < 40; ++i) {
+        pid_t pid = fork();
+        REQUIRE(pid >= 0);
+        if (pid == 0) {
+            alarm(3);                               // a child read takes milliseconds
+            _exit(read_small(-1) ? 0 : 1);
+        }
+        int status = 0;
+        REQUIRE(waitpid(pid, &status, 0) == pid);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) ++hung;
+    }
+    stop = true;
+    table.join();
+    cache.join();
+    CHECK(hung == 0);
+}

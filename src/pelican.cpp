@@ -215,4 +215,8 @@ void reset_caches() {
     g_origins.clear();
 }
 
+void fork_prepare() { g_mu.lock(); }
+void fork_parent() { g_mu.unlock(); }
+void fork_child() { g_mu.unlock(); }
+
 }  // namespace fdpio
