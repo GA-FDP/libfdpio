@@ -32,10 +32,9 @@ jobs:
             os: ubuntu-latest
             extra_channel: ""
           - subdir: osx-arm64
-            os: macos-15
-            # No osx-arm64 xrdcl-pelican-fdp is blessed yet; it is staged.
-            # Linux keeps testing against what users install.
-            extra_channel: ga-fdp/label/staging
+            os: macos-14
+            # v3 depends only on conda-forge packages: no staged sibling.
+            extra_channel: ""
     runs-on: ${{ matrix.os }}
     defaults:
       run:

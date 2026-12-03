@@ -28,21 +28,15 @@ requirements:
     - make
     - pkg-config
   host:
-    # Pin to XRootD 5.x: the xrdcl-pelican-fdp client plugin is a v5
-    # (libXrdCl.so.3) plugin. Building against xrootd 6 (libXrdCl.so.6)
-    # leaves FileSystem ops (Stat/DirList) unserviced by the v5 plugin —
-    # they fail with "Operation not supported" even though file reads work.
-    # TODO: drop this pin and move the whole stack to XRootD 6 once a v6
-    # xrdcl-pelican-fdp plugin is available; the <6 pin is a stopgap to
-    # match the currently-deployed v5 plugin.
-    - xrootd <6
+    - libcurl
+    - tinyxml2
+    - doctest
   run:
-    - xrootd <6
-    - xrdcl-pelican-fdp
-    - certifi
+    # libcurl and tinyxml2 come from their run_exports.
+    - ca-certificates
   run_exports:
     weak:
-      - libfdpio2 >=2.0.0,<3.0.0a0
+      - libfdpio2 >=3.0.0,<4.0.0a0
 
 tests:
   - package_contents:
@@ -53,34 +47,32 @@ tests:
       files:
         - lib/pkgconfig/fdpio2.pc
   - script:
-      # A secret reaches the test as an environment variable but, unlike an
-      # env entry, is never rendered into the package (info/recipe, info/tests).
-      # Unset on forks and offline builds; the live tests then self-skip.
+      # Hermetic: the fake federation, no token, no network. This is the
+      # test the conda-forge feedstock runs.
+      - $PREFIX/share/fdpio2/tests/with_fake_pelican.sh python test_fdpio_fake
+      - $PREFIX/share/fdpio2/tests/with_fake_pelican.sh python test_fdpio_fork
+      - test_units
+    requirements:
+      run:
+        - python >=3.10
+  - script:
+      # secrets, never env: an env value is rendered into the package
+      # (info/recipe, info/tests); that leaked the CI token on 2026-12-03.
       secrets:
         - BEARER_TOKEN
-      env:
-        XRD_PLUGINCONFDIR: $PREFIX/etc/xrootd/client.plugins.d
-        XRDCP_ALLOW_HTTP: "true"
-        XRD_CURLNUMTHREADS: "1"
-        XRD_CURLDISABLEPREFETCH: "1"
-        XRD_PELICANUSEAUTHHEADERS: "true"
-        XRD_LOGLEVEL: Debug
       content:
-        - test -d $PREFIX/etc/xrootd/client.plugins.d
-        - if: osx
-          then: test -f $PREFIX/lib/libXrdClPelican-5.dylib
-          else: test -f $PREFIX/lib/libXrdClPelican-5.so
         - test_fdpio
 
 about:
   homepage: https://github.com/GA-FDP/libfdpio
   license: Apache-2.0
   license_file: LICENSE
-  summary: Fusion Data Platform I/O library for XRootD access
+  summary: "Fusion Data Platform I/O library: POSIX-style I/O over local paths and Pelican/HTTPS URLs"
   description: |
-    libfdpio provides a C/C++ interface for accessing files through XRootD
-    protocols, specifically designed for the Fusion Data Platform. It supports
-    various XRootD-compatible protocols including Pelican, HTTP, and HTTPS.
+    libfdpio provides a C/C++ interface for POSIX-style I/O over local paths
+    and Pelican/HTTPS URLs, designed for the Fusion Data Platform. URLs are
+    read over HTTP with libcurl (Pelican director discovery, range reads,
+    WebDAV stat and listing); local paths use plain POSIX calls.
   repository: https://github.com/GA-FDP/libfdpio
 
 extra:
