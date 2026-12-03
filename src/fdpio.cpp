@@ -404,7 +404,24 @@ int fdpio_stat(const char *path, struct stat *out) {
         return rc;
     }
 
-    return stub_url();
+    std::string https; int e = 0; std::string err;
+    if (!fdpio::resolve(path, https, e, err)) { errno = e; set_error(err.c_str()); return -1; }
+    fdpio::HttpRequest r;
+    r.method = "PROPFIND"; r.url = https;
+    r.headers = {"Depth: 0", "Content-Type: application/xml"};
+    r.body = fdpio::kPropfindBody;
+    auto resp = fdpio::perform(r);
+    std::vector<fdpio::DavEntry> ents;
+    if (resp.status != 207 || !fdpio::parse_multistatus(resp.body, ents) || ents.empty()) {
+        if (resp.status == 207) { errno = EIO; set_error("fdpio_stat: bad PROPFIND reply"); }
+        else { set_error_http(resp, https); errno = fdpio::errno_for(resp); }
+        return -1;
+    }
+    std::memset(out, 0, sizeof(*out));
+    out->st_size = ents[0].size < 0 ? 0 : ents[0].size;
+    out->st_mtime = ents[0].mtime;
+    out->st_mode = S_IRUSR | (ents[0].is_dir ? S_IFDIR : S_IFREG);
+    return 0;
 }
 
 int fdpio_listdir(const char *path,
