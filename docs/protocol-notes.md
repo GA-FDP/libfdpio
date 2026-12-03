@@ -29,6 +29,8 @@ fdp-d3d origin. Tokens removed; job ids and dates are as recorded.
   (`Server: XrootD/v5.9.2`); the director HTTP/2 (`server: pelican/26.0.0`).
 - **HEAD on origin:** `200`, `Content-Length: 323076096`, `Accept-Ranges: bytes`
   (no `Last-Modified` header).
+- **Token sent to the director is echoed into `Location` as `?authz=<JWT>`.**
+  libfdpio therefore never sends the token to the director (it needs none).
 - **No token:** origin GET and PROPFIND both answer **403** (not 401).
 - **Range wholly past EOF:** **416**.
 - **GET and HEAD on a directory URL: 200**; HEAD reports a meaningless
