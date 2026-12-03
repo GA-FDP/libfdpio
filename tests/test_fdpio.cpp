@@ -27,7 +27,9 @@ limitations under the License.
 #include <fcntl.h>
 #include <fstream>
 #include <string>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -47,7 +49,7 @@ std::string make_tmp_path(const char *suffix) {
 }
 
 // URL used by the URL round-trip tests. Federation form (pelican://) —
-// origin URLs (xroots://) bypass the xrdcl-pelican-fdp plugin and miss
+// origin URLs (xroots://) bypass the director and miss
 // bugs specific to that path (e.g. read-past-EOF returning a non-OK
 // status). Override via FDPIO_TEST_URL if your environment routes
 // pelican differently.
@@ -56,10 +58,9 @@ std::string make_tmp_path(const char *suffix) {
 //   * present in every published json_indexes_* snapshot,
 //   * a few hundred KB — large enough to exercise multi-chunk reads
 //     and EOF clamping,
-//   * resolvable through every xrdcl-pelican-fdp version we ship,
-//     including older ones in CI runners (a per-shot ptdata file like
+//   * resolvable through the director (a per-shot ptdata file like
 //     165920.NBI is only registered with newer namespace publishes and
-//     returns 3011/NotFound on stale federation directors).
+//     returns NotFound on stale federation directors).
 constexpr const char *kDefaultTestUrl =
     "pelican://osg-htc.org:443/fdp-d3d/archives/index/json/"
     "json_indexes_2026-06-23_15:20:51/2000/200000.json";
@@ -72,11 +73,7 @@ const char *test_url() {
 // URL tests run by default. They auto-skip when the environment can't
 // support them:
 //   1. FDPIO_SKIP_URL_TESTS is set — explicit opt-out (offline dev).
-//   2. XRD_PLUGINCONFDIR is unset — without it, XrdCl can't load the
-//      xrdcl-pelican-fdp plugin and pelican:// URLs fail at open.
-//      The conda recipe sets it to $PREFIX/etc/xrootd/client.plugins.d,
-//      and fdp_env.sh sets it for local dev.
-//   3. Federation auth not available — neither BEARER_TOKEN env nor a
+//   2. Federation auth not available — neither BEARER_TOKEN env nor a
 //      readable ~/.fdp/token file (fdpio_init reads the file as a
 //      fallback). Forked-PR CI runs hit this path because GitHub doesn't
 //      share secrets with forks.
@@ -84,10 +81,6 @@ const char *test_url() {
 const char *url_skip_reason() {
     if (std::getenv("FDPIO_SKIP_URL_TESTS")) {
         return "FDPIO_SKIP_URL_TESTS is set";
-    }
-    const char *plugin = std::getenv("XRD_PLUGINCONFDIR");
-    if (!plugin || !*plugin) {
-        return "XRD_PLUGINCONFDIR not set (xrdcl-pelican-fdp plugin won't load)";
     }
     const char *tok = std::getenv("BEARER_TOKEN");
     if (tok && *tok) return nullptr;
@@ -450,4 +443,36 @@ TEST_CASE("fdpio_listdir stops early and propagates the cb return value") {
     ::rmdir((root + "/b").c_str());
     ::rmdir((root + "/c").c_str());
     ::rmdir(root.c_str());
+}
+
+TEST_CASE("live: URL I/O works in children forked after the parent used it (TLS)") {
+    if (auto reason = url_skip_reason()) {
+        MESSAGE("Skipping URL test: " << reason);
+        return;
+    }
+    int parent = open_test_url_or_skip();
+    if (parent < 0) return;
+    char b[16];
+    REQUIRE(fdpio_read(parent, b, sizeof b) == (ssize_t)sizeof b);   // warm the pool
+    for (int i = 0; i < 5; ++i) {
+        pid_t pid = fork();
+        REQUIRE(pid >= 0);
+        if (pid == 0) {
+            alarm(30);                              // a hang becomes SIGALRM
+            char c[16];
+            bool ok = fdpio_lseek(parent, 0, SEEK_SET) == 0 &&
+                      fdpio_read(parent, c, sizeof c) == (ssize_t)sizeof c;
+            int fd = fdpio_open(test_url(), O_RDONLY);
+            ok = ok && fd >= 0 && fdpio_read(fd, c, sizeof c) == (ssize_t)sizeof c;
+            if (fd >= 0) fdpio_close(fd);
+            _exit(ok ? 0 : 1);
+        }
+        int status = 0;
+        REQUIRE(waitpid(pid, &status, 0) == pid);
+        CHECK_MESSAGE(WIFEXITED(status), "child " << i << " killed by signal " << WTERMSIG(status));
+        CHECK(WEXITSTATUS(status) == 0);
+        CHECK(fdpio_lseek(parent, 0, SEEK_SET) == 0);        // parent unaffected
+        CHECK(fdpio_read(parent, b, sizeof b) == (ssize_t)sizeof b);
+    }
+    fdpio_close(parent);
 }
