@@ -134,13 +134,14 @@ static const char *kRealDir =
     "</D:prop>\n<D:status>HTTP/1.1 200 OK</D:status>\n</D:propstat>\n"
     "</D:response>\n"
     "<D:response xmlns:lp1=\"DAV:\" xmlns:lp2=\"http://apache.org/dav/props/\" xmlns:lp3=\"LCGDM:\">\n"
-    "<D:href>/fdp-d3d/archives/index/json/json_indexes_2026-06-23_15:21:07</D:href>\n"
+    "<D:href>/fdp-d3d/archives/index/json/json_indexes_2026-06-11_07:56:01</D:href>\n"
     "<D:propstat>\n<D:prop>\n"
-    "<lp1:getcontentlength>783</lp1:getcontentlength>\n"
-    "<lp1:getlastmodified>Tue, 23 Jun 2026 23:36:31 GMT</lp1:getlastmodified>\n"
+    "<lp1:getcontentlength>279</lp1:getcontentlength>\n"
+    "<lp1:getlastmodified>Thu, 11 Jun 2026 14:56:14 GMT</lp1:getlastmodified>\n"
     "<lp1:resourcetype><D:collection/></lp1:resourcetype>\n"
     "<lp1:iscollection>1</lp1:iscollection>\n"
     "<lp1:executable>T</lp1:executable>\n"
+    "<lp1:iscollection>1</lp1:iscollection>\n"
     "</D:prop>\n<D:status>HTTP/1.1 200 OK</D:status>\n</D:propstat>\n"
     "</D:response>\n</D:multistatus>\n";
 
@@ -166,7 +167,7 @@ TEST_CASE("parse_multistatus: real depth-1 json-index listing") {
     CHECK(v[1].mtime != 0);
     CHECK(last_segment(v[1].href) == "json_indexes_2026-06-23_15:20:51");
     CHECK(v[2].is_dir);
-    CHECK(last_segment(v[2].href) == "json_indexes_2026-06-23_15:21:07");
+    CHECK(last_segment(v[2].href) == "json_indexes_2026-06-11_07:56:01");
     // children are distinguishable from the self entry by path
     CHECK(href_path(v[1].href) != href_path(v[0].href));
 }
