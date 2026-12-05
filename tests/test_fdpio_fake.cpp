@@ -295,6 +295,46 @@ TEST_CASE("fdpio: FDPIO_MIN_READ serves small reads from one request") {
     unsetenv("FDPIO_MIN_READ");
 }
 
+static int origin_requests() {
+    HttpRequest r; r.url = "http://" + fed() + "/stats";
+    auto s = perform(r).body; std::smatch m;
+    std::regex_search(s, m, std::regex("\"origin\": (\\d+)"));
+    return std::stoi(m[1]);
+}
+
+TEST_CASE("fdpio: sequential reads grow the read-ahead; a seek resets it") {
+    int fd = fdpio_open(purl("/ns/big.bin").c_str(), O_RDONLY);
+    REQUIRE(fd >= 0);
+    std::vector<unsigned char> buf(64 * 1024);
+    int before = origin_requests();
+    size_t total = 0;
+    bool ok = true;
+    ssize_t n;
+    while ((n = fdpio_read(fd, buf.data(), buf.size())) > 0) {
+        for (ssize_t i = 0; i < n; ++i) ok &= buf[i] == ((total + i) * 7 + 3) % 251;
+        total += n;
+    }
+    CHECK(ok);
+    CHECK(total == 3u * 1024 * 1024);
+    // 48 reads of 64 KiB; doubling from 64 KiB needs 7 requests, not 48.
+    CHECK(origin_requests() - before <= 8);
+    fdpio_close(fd);
+
+    // Scattered small reads after seeks: one request each, correct bytes.
+    fd = fdpio_open(purl("/ns/big.bin").c_str(), O_RDONLY);
+    REQUIRE(fd >= 0);
+    before = origin_requests();
+    for (int k = 0; k < 10; ++k) {
+        off_t at = 1000 + k * 300000;
+        REQUIRE(fdpio_lseek(fd, at, SEEK_SET) == at);
+        unsigned char b[16];
+        REQUIRE(fdpio_read(fd, b, 16) == 16);
+        CHECK(b[0] == (at * 7 + 3) % 251);
+    }
+    CHECK(origin_requests() - before == 10);
+    fdpio_close(fd);
+}
+
 #include <climits>
 #include <cstdint>
 
