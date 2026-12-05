@@ -54,9 +54,17 @@ struct FdEntry {
     uint64_t pos = 0;         // libfdpio tracks the lseek position itself.
     uint64_t size = 0;        // Cached at open; reads clamp at EOF.
     bool size_known = false;
-    std::string ra;           // read-ahead buffer (FDPIO_MIN_READ)
+    std::string ra;           // read-ahead buffer
     uint64_t ra_off = 0;      // file offset of ra[0]
+    uint64_t seq_end = UINT64_MAX;  // where the previous read ended
+    size_t window = 0;        // read-ahead size for the next sequential miss
 };
+
+// Each request is a round trip, so a sequential reader issuing 1 MiB reads
+// over a WAN spends most of its time waiting. Doubling the request on every
+// sequential miss bounds the round trips; a seek resets it, so scattered
+// small reads fetch only what they ask for.
+constexpr size_t kMaxReadAhead = 16u << 20;
 
 // Immortal (intentionally-leaked) globals. These are bound to heap objects
 // that are NEVER destroyed, instead of being plain namespace-scope objects.
@@ -305,7 +313,7 @@ ssize_t fdpio_read(int fildes, void *buf, size_t nbyte) {
         return n;
     }
 
-    std::string url; uint64_t off, size; bool size_known;
+    std::string url; uint64_t off, size; bool size_known; size_t window;
     {
         std::lock_guard<std::mutex> lk(g_table_mu);
         auto it = g_table.find(fildes);
@@ -317,16 +325,20 @@ ssize_t fdpio_read(int fildes, void *buf, size_t nbyte) {
             nbyte <= e.ra.size() - (e.pos - e.ra_off)) {
             std::memcpy(buf, e.ra.data() + (e.pos - e.ra_off), nbyte);
             e.pos += nbyte;
+            e.seq_end = e.pos;
             return static_cast<ssize_t>(nbyte);
         }
         url = e.url; off = e.pos; size = e.size; size_known = e.size_known;
+        e.window = e.pos == e.seq_end
+            ? std::min(std::max(e.window, nbyte) * 2, kMaxReadAhead) : 0;
+        window = e.window;
     }
     if (nbyte == 0) return 0;
     if (size_known) {
         if (off >= size) return 0;
         if (nbyte > size - off) nbyte = static_cast<size_t>(size - off);
     }
-    size_t want = std::max(nbyte, min_read());
+    size_t want = std::max({nbyte, min_read(), window});
     if (size_known && want > size - off) want = static_cast<size_t>(size - off);
     // The Range end, off + want - 1, must fit a long long (lseek keeps off <= LLONG_MAX).
     const uint64_t kMaxOff = static_cast<uint64_t>(LLONG_MAX);
@@ -356,6 +368,7 @@ ssize_t fdpio_read(int fildes, void *buf, size_t nbyte) {
     auto it = g_table.find(fildes);
     if (it != g_table.end()) {
         it->second.pos = off + give;
+        it->second.seq_end = off + give;
         if (dst != buf) { tmp.resize(got); it->second.ra = std::move(tmp); it->second.ra_off = off; }
     }
     return static_cast<ssize_t>(give);
