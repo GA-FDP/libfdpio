@@ -195,7 +195,8 @@ jobs:
       - name: Retire the superseded staging candidate
         # AFTER the upload. DELETES NOTHING: older staged versions are
         # downloaded, checksum-verified and moved to the `attic` label.
-        # Idempotent, so running it on both legs is harmless.
+        # Once, from the linux leg: the publish legs run concurrently and race on the same candidates.
+        if: matrix.subdir == 'linux-64'
         env:
           ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
         run: |
@@ -204,7 +205,7 @@ jobs:
             libfdpio "${VERSION}" "${RUNNER_TEMP}/attic"
 
       - name: Keep the retired bytes off-channel
-        if: always()
+        if: always() && matrix.subdir == 'linux-64'
         uses: actions/upload-artifact@v4
         with:
           name: retired-staging-candidates-${{ matrix.subdir }}
