@@ -52,8 +52,9 @@ jobs:
           run-install: false
 
       - name: Build Conda package
+        # No BEARER_TOKEN here: the recipe tests are hermetic, and a secret
+        # absent from the build cannot be rendered into the package.
         env:
-          BEARER_TOKEN: ${{ secrets.BEARER_TOKEN }}
           EXTRA_CHANNEL: ${{ matrix.extra_channel }}
         run: |
           pixi global install rattler-build
@@ -68,25 +69,121 @@ jobs:
             ${{ secrets.BEARER_TOKEN }}
             ${{ secrets.ANACONDA_API_TOKEN }}
 
+      - name: Keep the built package for the live and publish jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.subdir }}
+          # The whole subdir: rattler-build writes its repodata.json there.
+          path: ~/outdir/${{ matrix.subdir }}/
+          if-no-files-found: error
+
+  live:
+    # A real fetch from the origin with the token, against the exact
+    # artifact. Builds and uploads nothing, so the token never meets a build.
+    if: "!startsWith(github.ref, 'refs/tags/release-')"
+    needs: build_and_test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subdir: linux-64
+            os: ubuntu-latest
+          - subdir: osx-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-${{ matrix.subdir }}
+          path: channel/${{ matrix.subdir }}
+
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          run-install: false
+
+      - name: Live fetch from the origin
+        env:
+          # Unset on PRs from forks; test_fdpio then self-skips its URL tests.
+          BEARER_TOKEN: ${{ secrets.BEARER_TOKEN }}
+        run: |
+          set -o pipefail
+          # A channel needs every subdir it is asked for.
+          for sub in noarch linux-64 osx-arm64; do
+            mkdir -p channel/$sub
+            [ -f channel/$sub/repodata.json ] || \
+              echo "{\"info\":{\"subdir\":\"$sub\"},\"packages\":{},\"packages.conda\":{}}" \
+                > channel/$sub/repodata.json
+          done
+          f=$(ls channel/${{ matrix.subdir }}/libfdpio-*.conda | head -1)
+          VERSION=$(basename "$f" | cut -d- -f2)
+          pixi exec \
+            -c "file://${PWD}/channel" -c ga-fdp/label/staging -c ga-fdp -c conda-forge \
+            -s "libfdpio ==${VERSION}" \
+            -- test_fdpio 2>&1 | tee live.log
+          # test_fdpio skips, rather than fails, when the open fails. With a
+          # token present that is a broken transport, not infrastructure noise.
+          if [ -n "$BEARER_TOKEN" ] && grep -q 'Skipping URL test' live.log; then
+            echo "::error::test_fdpio skipped its URL tests although BEARER_TOKEN is set"
+            exit 1
+          fi
+          [ -n "$BEARER_TOKEN" ] || echo "::warning::BEARER_TOKEN unset; the live tests self-skipped"
+
+  publish:
+    # Only after the live fetch passed on both platforms.
+    if: startsWith(github.ref, 'refs/tags/staging-')
+    needs: [build_and_test, live]
+    strategy:
+      fail-fast: false
+      matrix:
+        subdir: [linux-64, osx-arm64]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-${{ matrix.subdir }}
+          path: outdir/${{ matrix.subdir }}
+
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          run-install: false
+
       - name: The built version must match the tag
         # build_package.sh takes the version from `git describe`, which picks
         # one tag when a commit carries several.
-        if: startsWith(github.ref, 'refs/tags/staging-')
         run: |
           VERSION="${GITHUB_REF#refs/tags/staging-}"
           shopt -s nullglob
-          built=(${HOME}/outdir/${{ matrix.subdir }}/libfdpio-${VERSION}-*.conda)
+          built=(outdir/${{ matrix.subdir }}/libfdpio-${VERSION}-*.conda)
           if [ ${#built[@]} -eq 0 ]; then
             echo "::error::tag says ${VERSION}, but nothing of that version was built."
-            ls -la ${HOME}/outdir/*/ || true
+            ls -la outdir/*/ || true
             exit 1
           fi
 
+      - name: Scan the packages for tokens
+        # Before any upload: recipe-test env entries are rendered into packages.
+        uses: GA-FDP/.github/actions/scan-packages@ff8c24cb1519dab4c66740f880ee3fbdb9352ca3 # scan-packages v1
+        with:
+          packages: outdir
+          forbidden-values: |
+            ${{ secrets.BEARER_TOKEN }}
+            ${{ secrets.ANACONDA_API_TOKEN }}
+
       - name: Upload to staging
-        if: startsWith(github.ref, 'refs/tags/staging-')
         run: |
+          pixi global install rattler-build
           VERSION="${GITHUB_REF#refs/tags/staging-}"
-          for f in ${HOME}/outdir/${{ matrix.subdir }}/libfdpio-${VERSION}-*.conda; do
+          for f in outdir/${{ matrix.subdir }}/libfdpio-${VERSION}-*.conda; do
             rattler-build upload anaconda \
               --owner ga-fdp \
               --channel staging \
@@ -99,7 +196,6 @@ jobs:
         # AFTER the upload. DELETES NOTHING: older staged versions are
         # downloaded, checksum-verified and moved to the `attic` label.
         # Idempotent, so running it on both legs is harmless.
-        if: startsWith(github.ref, 'refs/tags/staging-')
         env:
           ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
         run: |
@@ -108,7 +204,7 @@ jobs:
             libfdpio "${VERSION}" "${RUNNER_TEMP}/attic"
 
       - name: Keep the retired bytes off-channel
-        if: always() && startsWith(github.ref, 'refs/tags/staging-')
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: retired-staging-candidates-${{ matrix.subdir }}

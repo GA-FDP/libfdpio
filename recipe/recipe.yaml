@@ -59,13 +59,9 @@ tests:
     requirements:
       run:
         - python >=3.10
-  - script:
-      # secrets, never env: an env value is rendered into the package
-      # (info/recipe, info/tests); that leaked the CI token on 2026-12-03.
-      secrets:
-        - BEARER_TOKEN
-      content:
-        - test_fdpio
+  # The live fetch from the origin (test_fdpio, shipped in bin/) runs in
+  # CI's `live` job against the built package, never here: a recipe test
+  # that needs a token can leak it into the package.
 
 about:
   homepage: https://github.com/GA-FDP/libfdpio
