@@ -123,7 +123,7 @@ jobs:
           pixi exec \
             -c "file://${PWD}/channel" -c ga-fdp/label/staging -c ga-fdp -c conda-forge \
             -s "libfdpio ==${VERSION}" \
-            -- test_fdpio --success 2>&1 | tee live.log
+            -- test_fdpio 2>&1 | tee live.log
           # test_fdpio skips, rather than fails, when the open fails. With a
           # token present that is a broken transport, not infrastructure noise.
           if [ -n "$BEARER_TOKEN" ] && grep -q 'Skipping URL test' live.log; then
