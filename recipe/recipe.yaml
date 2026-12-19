@@ -31,8 +31,16 @@ requirements:
     - libcurl >=7.85   # CURLOPT_PROTOCOLS_STR
     - tinyxml2
     - doctest
+  # libcurl's run_export would floor run at the version built against. 8.24
+  # needs openssl 4 or zstd 1.6, which fdp-core's other members cannot install
+  # yet, so a rebuild would leave the blessed set unsolvable. libcurl.so.4 is
+  # ABI-stable, so state the API floor instead.
+  ignore_run_exports:
+    from_package:
+      - libcurl
   run:
-    # libcurl and tinyxml2 come from their run_exports.
+    # tinyxml2 comes from its run_export.
+    - libcurl >=7.85,<9
     - ca-certificates
   run_constraints:
     # ptdata 1.3-1.4 depend on legacy libfdpio (>=1.1.3 / >=1.3.0, no upper bound)
